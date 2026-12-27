@@ -1,0 +1,6 @@
+{
+  "name": "Pixel Island",
+  "description": "A cozy, local-first pixel-art life simulation game with built-in pixel art & animation studios, customizable characters, town building, and optional guilt-free self-care rewards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
