@@ -674,5 +674,71 @@ class PixelIslandCoreTest {
         )
         assertEquals(listOf(PixelPoint(3, 0)), stairPath)
     }
+
+    @Test
+    fun resizeIslandGrowingAndShrinkingPreserveBuildingsAndBounds() {
+        val initial = com.example.simulation.TerraformEngine.generateShapePreset(
+            com.example.data.model.IslandShapePreset.CRESCENT, 16, 12
+        )
+        val cottage = com.example.data.local.PlacedObjectEntity(
+            id = "bld_cottage",
+            assetId = "asset_bld_cottage",
+            name = "Cottage",
+            category = com.example.data.model.AssetCategory.BUILDING.name,
+            tileX = 4,
+            tileY = 4,
+            spanX = 2,
+            spanY = 2,
+            isBuilding = true
+        )
+        val grown = com.example.simulation.TerraformEngine.resizeIsland(
+            oldWidth = 16, oldHeight = 12,
+            newWidth = 36, newHeight = 26,
+            currentTiles = initial.tiles,
+            currentObjects = listOf(cottage),
+            currentElevations = mapOf("5_5" to 2),
+            currentBridges = setOf("1_1"),
+            currentStairs = setOf("5_5")
+        )
+        assertEquals(36 * 26, grown.tiles.size)
+        assertEquals(10, grown.offsetX)
+        assertEquals(7, grown.offsetY)
+        assertEquals(1, grown.objects.size)
+        val grownTileMap = grown.tiles.associateBy { "${it.x}_${it.y}" }
+        assertEquals(com.example.data.model.TileType.DEEP_WATER.name, grownTileMap["0_0"]?.tileType)
+        assertEquals(2, grown.tileElevations["15_12"])
+        assertTrue("15_12" in grown.stairTiles)
+
+        val shrunk = com.example.simulation.TerraformEngine.resizeIsland(
+            oldWidth = 36, oldHeight = 26,
+            newWidth = 12, newHeight = 9,
+            currentTiles = grown.tiles,
+            currentObjects = grown.objects,
+            currentElevations = grown.tileElevations,
+            currentBridges = grown.bridgeTiles,
+            currentStairs = grown.stairTiles
+        )
+        assertEquals(12 * 9, shrunk.tiles.size)
+        assertEquals(1, shrunk.objects.size)
+        val kept = shrunk.objects.first()
+        val shrunkTileMap = shrunk.tiles.associateBy { "${it.x}_${it.y}" }
+        for (dy in 0 until kept.spanY) {
+            for (dx in 0 until kept.spanX) {
+                val cell = shrunkTileMap["${kept.tileX + dx}_${kept.tileY + dy}"]
+                assertTrue("Object footprint must stay inside map", cell != null)
+                assertTrue("Object footprint must stay on dry land", !com.example.simulation.TerraformEngine.isWater(cell!!.tileType))
+            }
+        }
+    }
+
+    @Test
+    fun islandSizePresetsExposeSmallMediumAndLarge() {
+        assertEquals("Small", com.example.data.model.IslandSizePreset.TINY.label)
+        assertEquals("12×9", com.example.data.model.IslandSizePreset.TINY.sizeLabel)
+        assertEquals("Medium", com.example.data.model.IslandSizePreset.MEDIUM.label)
+        assertEquals("22×16", com.example.data.model.IslandSizePreset.MEDIUM.sizeLabel)
+        assertEquals("Large", com.example.data.model.IslandSizePreset.LARGE.label)
+        assertEquals("28×21", com.example.data.model.IslandSizePreset.LARGE.sizeLabel)
+    }
 }
 

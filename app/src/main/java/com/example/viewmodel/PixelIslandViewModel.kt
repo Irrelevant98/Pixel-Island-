@@ -38,6 +38,7 @@ import com.example.data.model.FloorPlanPreset
 import com.example.data.model.GameMode
 import com.example.data.model.IslandCharacterState
 import com.example.data.model.IslandShapePreset
+import com.example.data.model.IslandSizePreset
 import com.example.data.model.PetWanderState
 import com.example.data.model.PixelAsset
 import com.example.data.model.PixelLayer
@@ -157,6 +158,99 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
     val beachShells: StateFlow<List<BeachShell>> = _beachShells.asStateFlow()
 
     private val _isIndoorMusicContext = MutableStateFlow(false)
+
+    private val _isIslandEditing = MutableStateFlow(false)
+    val isIslandEditing: StateFlow<Boolean> = _isIslandEditing.asStateFlow()
+
+    data class TerraformSnapshot(
+        val tiles: List<IslandTileEntity>,
+        val objects: List<PlacedObjectEntity>,
+        val tileElevations: Map<String, Int>,
+        val bridgeTiles: Set<String>,
+        val stairTiles: Set<String>,
+        val width: Int,
+        val height: Int,
+        val description: String
+    )
+
+    private val terraformUndoStack = ArrayDeque<TerraformSnapshot>()
+    private val _canUndoTerraform = MutableStateFlow(false)
+    val canUndoTerraform: StateFlow<Boolean> = _canUndoTerraform.asStateFlow()
+
+    private val _undoTerraformCount = MutableStateFlow(0)
+    val undoTerraformCount: StateFlow<Int> = _undoTerraformCount.asStateFlow()
+
+    fun setIslandEditingMode(editing: Boolean) {
+        _isIslandEditing.value = editing
+    }
+
+    private fun pushTerraformSnapshot(description: String) {
+        val currentTiles = tiles.value
+        if (currentTiles.isEmpty()) return
+        val s = settings.value
+        val ext = _islandExtras.value
+        if (terraformUndoStack.size >= 25) {
+            terraformUndoStack.removeFirst()
+        }
+        terraformUndoStack.addLast(
+            TerraformSnapshot(
+                tiles = currentTiles.toList(),
+                objects = placedObjects.value.toList(),
+                tileElevations = ext.tileElevations.toMap(),
+                bridgeTiles = ext.bridgeTiles.toSet(),
+                stairTiles = ext.stairTiles.toSet(),
+                width = s.islandWidth,
+                height = s.islandHeight,
+                description = description
+            )
+        )
+        _canUndoTerraform.value = true
+        _undoTerraformCount.value = terraformUndoStack.size
+    }
+
+    fun undoTerraform() {
+        val snap = terraformUndoStack.removeLastOrNull() ?: return
+        _canUndoTerraform.value = terraformUndoStack.isNotEmpty()
+        _undoTerraformCount.value = terraformUndoStack.size
+
+        val ext = _islandExtras.value
+        persistIslandExtras(
+            ext.copy(
+                tileElevations = snap.tileElevations,
+                bridgeTiles = snap.bridgeTiles,
+                stairTiles = snap.stairTiles
+            )
+        )
+        _charPositions.value = _charPositions.value.mapValues { (_, st) ->
+            st.copy(
+                x = st.x.coerceIn(1f, (snap.width - 2).toFloat()),
+                y = st.y.coerceIn(1f, (snap.height - 2).toFloat()),
+                targetX = st.targetX.coerceIn(1f, (snap.width - 2).toFloat()),
+                targetY = st.targetY.coerceIn(1f, (snap.height - 2).toFloat()),
+                pathWaypoints = emptyList()
+            )
+        }
+        _petPositions.value = _petPositions.value.mapValues { (_, pt) ->
+            pt.copy(
+                x = pt.x.coerceIn(1f, (snap.width - 2).toFloat()),
+                y = pt.y.coerceIn(1f, (snap.height - 2).toFloat()),
+                targetX = pt.targetX.coerceIn(1f, (snap.width - 2).toFloat()),
+                targetY = pt.targetY.coerceIn(1f, (snap.height - 2).toFloat())
+            )
+        }
+        viewModelScope.launch {
+            repo.replaceAllTiles(snap.tiles)
+            if (snap.objects.isNotEmpty()) {
+                repo.upsertObjects(snap.objects)
+            }
+            val s = settings.value
+            if (s.islandWidth != snap.width || s.islandHeight != snap.height) {
+                repo.updateSettings { it.copy(islandWidth = snap.width, islandHeight = snap.height) }
+            }
+            sound.playPop()
+            emitToast("Undid ${snap.description}!")
+        }
+    }
 
     init {
         viewModelScope.launch {
@@ -333,6 +427,7 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
                 val delayMs = if (s.reducedMotion) 1200L else 420L
                 delay(delayMs)
                 if (!_isReady.value) continue
+                if (_isIslandEditing.value) continue
                 val chars = characters.value
                 val worldTiles = tiles.value
                 if (chars.isEmpty() || worldTiles.isEmpty()) continue
@@ -661,8 +756,8 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val s = settings.value
             val cost = 100
-            if (s.islandWidth >= 28) {
-                emitToast("Island is already at maximum size!")
+            if (s.islandWidth >= 36 && s.islandHeight >= 26) {
+                emitToast("Island is already at maximum size (36×26)!")
                 return@launch
             }
             if (s.gameMode != GameMode.SANDBOX.name && s.shells < cost) {
@@ -670,8 +765,8 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
                 emitToast("Need $cost Shells to expand (or switch to Sandbox Mode!).")
                 return@launch
             }
-            val newW = (s.islandWidth + 4).coerceAtMost(28)
-            val newH = (s.islandHeight + 3).coerceAtMost(21)
+            val newW = (s.islandWidth + 4).coerceAtMost(36)
+            val newH = (s.islandHeight + 3).coerceAtMost(26)
             val offsetX = (newW - s.islandWidth) / 2
             val offsetY = (newH - s.islandHeight) / 2
             if (s.gameMode != GameMode.SANDBOX.name) {
@@ -694,8 +789,85 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
                     stairTiles = ext.stairTiles.mapNotNull { shiftKey(it) }.toSet()
                 )
             )
+            _beachShells.value = _beachShells.value.mapNotNull { sh ->
+                val nx = sh.tileX + offsetX
+                val ny = sh.tileY + offsetY
+                if (nx in 1 until (newW - 1) && ny in 1 until (newH - 1)) sh.copy(tileX = nx, tileY = ny) else null
+            }
+            _charPositions.value = _charPositions.value.mapValues { (_, st) ->
+                st.copy(
+                    x = (st.x + offsetX).coerceIn(1f, (newW - 2).toFloat()),
+                    y = (st.y + offsetY).coerceIn(1f, (newH - 2).toFloat()),
+                    targetX = (st.targetX + offsetX).coerceIn(1f, (newW - 2).toFloat()),
+                    targetY = (st.targetY + offsetY).coerceIn(1f, (newH - 2).toFloat()),
+                    pathWaypoints = emptyList()
+                )
+            }
             sound.playCoin()
-            emitToast("Island expanded! Enjoy the new space.")
+            emitToast("Island expanded to ${newW}×${newH}! Enjoy the new space.")
+        }
+    }
+
+    fun resizeIsland(preset: IslandSizePreset) {
+        val s = settings.value
+        if (s.islandWidth == preset.width && s.islandHeight == preset.height) {
+            emitToast("Already using ${preset.label} (${preset.sizeLabel})!")
+            return
+        }
+        pushTerraformSnapshot("resize to ${preset.label}")
+        val ext = _islandExtras.value
+        val result = TerraformEngine.resizeIsland(
+            oldWidth = s.islandWidth,
+            oldHeight = s.islandHeight,
+            newWidth = preset.width,
+            newHeight = preset.height,
+            currentTiles = tiles.value,
+            currentObjects = placedObjects.value,
+            currentElevations = ext.tileElevations,
+            currentBridges = ext.bridgeTiles,
+            currentStairs = ext.stairTiles
+        )
+        persistIslandExtras(
+            ext.copy(
+                tileElevations = result.tileElevations,
+                bridgeTiles = result.bridgeTiles,
+                stairTiles = result.stairTiles
+            )
+        )
+        _beachShells.value = _beachShells.value.mapNotNull { sh ->
+            val nx = sh.tileX + result.offsetX
+            val ny = sh.tileY + result.offsetY
+            if (nx in 1 until (preset.width - 1) && ny in 1 until (preset.height - 1)) {
+                sh.copy(tileX = nx, tileY = ny)
+            } else null
+        }
+        _charPositions.value = _charPositions.value.mapValues { (_, st) ->
+            st.copy(
+                x = (st.x + result.offsetX).coerceIn(1f, (preset.width - 2).toFloat()),
+                y = (st.y + result.offsetY).coerceIn(1f, (preset.height - 2).toFloat()),
+                targetX = (st.targetX + result.offsetX).coerceIn(1f, (preset.width - 2).toFloat()),
+                targetY = (st.targetY + result.offsetY).coerceIn(1f, (preset.height - 2).toFloat()),
+                pathWaypoints = emptyList()
+            )
+        }
+        _petPositions.value = _petPositions.value.mapValues { (_, pt) ->
+            pt.copy(
+                x = (pt.x + result.offsetX).coerceIn(1f, (preset.width - 2).toFloat()),
+                y = (pt.y + result.offsetY).coerceIn(1f, (preset.height - 2).toFloat()),
+                targetX = (pt.targetX + result.offsetX).coerceIn(1f, (preset.width - 2).toFloat()),
+                targetY = (pt.targetY + result.offsetY).coerceIn(1f, (preset.height - 2).toFloat())
+            )
+        }
+        viewModelScope.launch {
+            repo.resizeIslandTo(
+                newWidth = preset.width,
+                newHeight = preset.height,
+                newTiles = result.tiles,
+                relocatedObjects = result.objects,
+                label = preset.label
+            )
+            sound.playCoin()
+            emitToast("Resized to ${preset.label} (${preset.sizeLabel})! Buildings & villagers kept safe.")
         }
     }
 
@@ -722,6 +894,7 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
         ) {
             return
         }
+        pushTerraformSnapshot(brush.label.lowercase())
         persistIslandExtras(
             ext.copy(
                 tileElevations = result.tileElevations,
@@ -739,6 +912,7 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
 
     fun applyIslandShapePreset(preset: IslandShapePreset) {
         val s = settings.value
+        pushTerraformSnapshot("${preset.label} shape")
         val generated = TerraformEngine.generateShapePreset(preset, s.islandWidth, s.islandHeight)
         val relocated = TerraformEngine.relocateObjectsSafely(
             objects = placedObjects.value,

@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Build
@@ -81,6 +82,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -122,6 +124,7 @@ import com.example.data.model.DailyTasksCatalog
 import com.example.data.model.DayLightingMode
 import com.example.data.model.GameMode
 import com.example.data.model.IslandShapePreset
+import com.example.data.model.IslandSizePreset
 import com.example.data.model.PersonalityTrait
 import com.example.data.model.PixelAsset
 import com.example.data.model.SeasonMode
@@ -175,6 +178,8 @@ fun IslandScreen(
     val islandExtras by vm.islandExtras.collectAsStateWithLifecycle()
     val sleepingMap by vm.sleepingMap.collectAsStateWithLifecycle()
     val unlocked by vm.unlockedItems.collectAsStateWithLifecycle()
+    val canUndoTerraform by vm.canUndoTerraform.collectAsStateWithLifecycle()
+    val undoTerraformCount by vm.undoTerraformCount.collectAsStateWithLifecycle()
     val a11yPrefs = LocalAccessibilityPrefs.current
     val context = LocalContext.current
     val reducedMotion = a11yPrefs.reducedMotion
@@ -209,6 +214,7 @@ fun IslandScreen(
     var selectedTerraformBrush by remember { mutableStateOf(TerraformBrush.PATH_STONE) }
     var terraformBrushSize by remember { mutableIntStateOf(1) }
     var pendingShapePreset by remember { mutableStateOf<IslandShapePreset?>(null) }
+    var pendingSizePreset by remember { mutableStateOf<IslandSizePreset?>(null) }
     var selectedAssetId by remember { mutableStateOf("asset_plant_flowers") }
     var movingObjectId by remember { mutableStateOf<String?>(null) }
     var tileSizeDp by remember { mutableFloatStateOf(38f) }
@@ -264,8 +270,16 @@ fun IslandScreen(
         }
     }
 
-    LaunchedEffect(reducedMotion) {
-        if (!reducedMotion) {
+    val isEditingMode = toolMode != IslandToolMode.INSPECT
+    LaunchedEffect(isEditingMode) {
+        vm.setIslandEditingMode(isEditingMode)
+    }
+    DisposableEffect(Unit) {
+        onDispose { vm.setIslandEditingMode(false) }
+    }
+
+    LaunchedEffect(reducedMotion, isEditingMode) {
+        if (!reducedMotion && !isEditingMode) {
             var ticks = 0
             while (true) {
                 delay(80L)
@@ -452,7 +466,7 @@ fun IslandScreen(
                     IconButton(onClick = { tileSizeDp = (tileSizeDp + 8f).coerceAtMost(62f) }) {
                         Icon(Icons.Rounded.ZoomIn, contentDescription = "Zoom in island")
                     }
-                    IconButton(onClick = { tileSizeDp = (tileSizeDp - 8f).coerceAtLeast(22f) }) {
+                    IconButton(onClick = { tileSizeDp = (tileSizeDp - 8f).coerceAtLeast(16f) }) {
                         Icon(Icons.Rounded.ZoomOut, contentDescription = "Zoom out island")
                     }
                     IconButton(
@@ -843,8 +857,8 @@ fun IslandScreen(
                         }
                     }
 
-                    // 2b. Wandering & napping pets
-                    objects.filter { it.category == AssetCategory.PET.name }.forEach { pet ->
+                    // 2b. Wandering & napping pets (hidden while editing so the island stays clear)
+                    if (!isEditingMode) objects.filter { it.category == AssetCategory.PET.name }.forEach { pet ->
                         val asset = assetMap[pet.assetId] ?: return@forEach
                         val composited = PixelBitmapUtils.compositeLayers(asset.width, asset.height, asset.layers)
                         val rawBmp = PixelBitmapUtils.getOrRenderBitmap("${asset.id}_${asset.updatedAt}", asset.width, asset.height, composited)
@@ -878,8 +892,8 @@ fun IslandScreen(
                         }
                     }
 
-                    // 3. Autonomous characters (layered hair/outfit/accessory + walk/talk/sleep/idle animations + horizontal flip!)
-                    characters.forEach { ch ->
+                    // 3. Autonomous characters (hidden completely in editing mode so everything pauses cleanly!)
+                    if (!isEditingMode) characters.forEach { ch ->
                         val sleepBedId = sleepingMap[ch.id]
                         val isSleeping = sleepBedId != null
                         val isSleepingIndoors = isSleeping && sleepBedId !in outdoorBedIds
@@ -998,8 +1012,8 @@ fun IslandScreen(
                         }
                     }
 
-                    // 5. Weather particles (rain, petals/autumn leaves, snow, fireflies)
-                    with(IslandAtmosphere) {
+                    // 5. Weather particles (paused/hidden while editing for a crisp sculpting view)
+                    if (!isEditingMode) with(IslandAtmosphere) {
                         drawWeatherParticles(
                             weather = activeWeather,
                             season = activeSeason,
@@ -1009,9 +1023,9 @@ fun IslandScreen(
                     }
                 }
 
-                // Floating pet heart & nap bubbles (tracks wandering pet position)
+                // Floating pet heart & nap bubbles (hidden in editing mode)
                 val nowMs = System.currentTimeMillis()
-                objects.filter { it.category == AssetCategory.PET.name }.forEach { pet ->
+                if (!isEditingMode) objects.filter { it.category == AssetCategory.PET.name }.forEach { pet ->
                     val wp = petPositions[pet.id]
                     val isPetted = (petBubbles[pet.id] ?: 0L) > nowMs
                     val isNapping = wp?.isNapping == true
@@ -1034,8 +1048,8 @@ fun IslandScreen(
                     }
                 }
 
-                // Cozy badges on buildings where residents are sleeping or islanders are visiting inside
-                objects.filter { it.isBuilding }.forEach { bld ->
+                // Cozy badges on buildings where residents are sleeping or islanders are visiting inside (hidden while editing)
+                if (!isEditingMode) objects.filter { it.isBuilding }.forEach { bld ->
                     val sleepersInside = characters.count { ch ->
                         val bedId = sleepingMap[ch.id]
                         ch.homeBuildingId == bld.id && bedId != null && bedId !in outdoorBedIds
@@ -1084,8 +1098,8 @@ fun IslandScreen(
                     }
                 }
 
-                // Floating character name tags & speech bubbles (accessible Text overlays!)
-                characters.forEach { ch ->
+                // Floating character name tags & speech bubbles (hidden while editing)
+                if (!isEditingMode) characters.forEach { ch ->
                     val sleepBedId = sleepingMap[ch.id]
                     val isSleeping = sleepBedId != null
                     if (isSleeping && sleepBedId !in outdoorBedIds) return@forEach
@@ -1147,6 +1161,52 @@ fun IslandScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            modifier = Modifier.testTag("editing_paused_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Rounded.Pause, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onTertiaryContainer)
+                                Text(
+                                    "Paused • No NPCs",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { vm.undoTerraform() },
+                                enabled = canUndoTerraform,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.testTag("terraform_undo_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo terraform", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (undoTerraformCount > 0) "Undo ($undoTerraformCount)" else "Undo")
+                            }
+                            IconButton(
+                                onClick = { movingObjectId = null; toolMode = IslandToolMode.INSPECT },
+                                modifier = Modifier.testTag("exit_editing_btn")
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Exit editing mode and resume island")
+                            }
+                        }
+                    }
+
+                    Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1176,8 +1236,28 @@ fun IslandScreen(
                             label = { Text("Remove") },
                             leadingIcon = { Icon(Icons.Rounded.Delete, null, Modifier.size(16.dp)) }
                         )
-                        IconButton(onClick = { movingObjectId = null; toolMode = IslandToolMode.INSPECT }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Close build bar")
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Size:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        listOf(
+                            IslandSizePreset.TINY,
+                            IslandSizePreset.MEDIUM,
+                            IslandSizePreset.LARGE,
+                            IslandSizePreset.COZY,
+                            IslandSizePreset.HUGE
+                        ).forEach { sizePreset ->
+                            val isCurrent = mapW == sizePreset.width && mapH == sizePreset.height
+                            FilterChip(
+                                selected = isCurrent,
+                                onClick = { if (!isCurrent) pendingSizePreset = sizePreset },
+                                label = { Text("${sizePreset.emoji} ${sizePreset.label} ${sizePreset.sizeLabel}") },
+                                modifier = Modifier.testTag("island_size_preset_${sizePreset.name}")
+                            )
                         }
                     }
 
@@ -1775,6 +1855,38 @@ fun IslandScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingShapePreset = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Island Size Preset Confirmation Dialog
+    val sizePreset = pendingSizePreset
+    if (sizePreset != null) {
+        val isShrinking = (sizePreset.width * sizePreset.height) < (mapW * mapH)
+        AlertDialog(
+            onDismissRequest = { pendingSizePreset = null },
+            title = { Text("Switch to ${sizePreset.emoji} ${sizePreset.label} (${sizePreset.sizeLabel})?") },
+            text = {
+                Text(
+                    if (isShrinking) {
+                        "${sizePreset.subtitle}. Your current terrain will be centered and any buildings, decor, or villagers near the edges will shift safely onto dry land."
+                    } else {
+                        "${sizePreset.subtitle}. Your current island, cliffs, bridges, buildings, and villagers will stay centered with fresh meadow and shoreline around the edges!"
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.resizeIsland(sizePreset)
+                        pendingSizePreset = null
+                    },
+                    modifier = Modifier.testTag("confirm_island_size_btn")
+                ) { Text("Resize Island") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSizePreset = null }) { Text("Cancel") }
             }
         )
     }

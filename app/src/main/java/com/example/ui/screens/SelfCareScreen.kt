@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -53,6 +54,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.GameMode
+import com.example.data.model.IslandSizePreset
 import com.example.data.model.SelfCareCategoryId
 import com.example.data.seed.StarterAssets
 import com.example.ui.components.CozyCard
@@ -337,25 +339,64 @@ fun SelfCareScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
+                    var pendingSize by remember { mutableStateOf<IslandSizePreset?>(null) }
                     CozyCard(containerColor = MaterialTheme.colorScheme.secondaryContainer) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Expand Your Island", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    "Current size: ${settings.islandWidth}×${settings.islandHeight} tiles (max 28×21)",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Island Size", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "Current size: ${settings.islandWidth}×${settings.islandHeight} tiles (up to 36×26)",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                Button(onClick = { vm.expandIsland() }) {
+                                    Icon(Icons.Rounded.OpenInFull, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (gameMode == GameMode.SANDBOX) "Free" else "100")
+                                }
                             }
-                            Button(onClick = { vm.expandIsland() }) {
-                                Icon(Icons.Rounded.OpenInFull, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (gameMode == GameMode.SANDBOX) "Free" else "100")
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(IslandSizePreset.entries, key = { "sc_sz_${it.name}" }) { preset ->
+                                    val isCurrent = settings.islandWidth == preset.width && settings.islandHeight == preset.height
+                                    FilterChip(
+                                        selected = isCurrent,
+                                        onClick = { if (!isCurrent) pendingSize = preset },
+                                        label = { Text("${preset.emoji} ${preset.label} ${preset.sizeLabel}") },
+                                        modifier = Modifier.testTag("shop_island_size_${preset.name}")
+                                    )
+                                }
                             }
                         }
+                    }
+                    val chosen = pendingSize
+                    if (chosen != null) {
+                        AlertDialog(
+                            onDismissRequest = { pendingSize = null },
+                            title = { Text("Switch to ${chosen.emoji} ${chosen.label} (${chosen.sizeLabel})?") },
+                            text = {
+                                Text(
+                                    "${chosen.subtitle}. Your buildings, terrain, and villagers will stay centered and safe!",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        vm.resizeIsland(chosen)
+                                        pendingSize = null
+                                    },
+                                    modifier = Modifier.testTag("shop_confirm_island_size_btn")
+                                ) { Text("Resize Island") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { pendingSize = null }) { Text("Cancel") }
+                            }
+                        )
                     }
                 }
                 items(StarterAssets.starterShopItems, key = { it.id }) { item ->

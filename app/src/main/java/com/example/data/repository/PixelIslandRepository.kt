@@ -230,8 +230,8 @@ class PixelIslandRepository(private val db: PixelIslandDatabase) {
 
     suspend fun expandIsland() = withContext(Dispatchers.IO) {
         val s = db.settingsDao().getSettingsOnce() ?: GameSettingsEntity()
-        val newW = (s.islandWidth + 4).coerceAtMost(28)
-        val newH = (s.islandHeight + 3).coerceAtMost(21)
+        val newW = (s.islandWidth + 4).coerceAtMost(36)
+        val newH = (s.islandHeight + 3).coerceAtMost(26)
         if (newW == s.islandWidth && newH == s.islandHeight) return@withContext
 
         val oldTiles = db.worldDao().getTilesOnce().associateBy { "${it.x}_${it.y}" }
@@ -269,6 +269,29 @@ class PixelIslandRepository(private val db: PixelIslandDatabase) {
             )
         )
         logLifeEvent("The island grew larger! New cozy meadow space is ready.", "star", emptyList())
+    }
+
+    suspend fun resizeIslandTo(
+        newWidth: Int,
+        newHeight: Int,
+        newTiles: List<IslandTileEntity>,
+        relocatedObjects: List<PlacedObjectEntity>,
+        label: String
+    ) = withContext(Dispatchers.IO) {
+        val s = db.settingsDao().getSettingsOnce() ?: GameSettingsEntity()
+        db.worldDao().deleteAllTiles()
+        db.worldDao().upsertTiles(newTiles)
+        if (relocatedObjects.isNotEmpty()) {
+            db.worldDao().upsertObjects(relocatedObjects)
+        }
+        db.settingsDao().upsertSettings(
+            s.copy(
+                islandWidth = newWidth,
+                islandHeight = newHeight,
+                expansionLevel = s.expansionLevel + 1
+            )
+        )
+        logLifeEvent("Resized the island to $label (${newWidth}×${newHeight})!", "star", emptyList(), "MILESTONE")
     }
 
     // Self-care & Economy

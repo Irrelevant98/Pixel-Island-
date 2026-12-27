@@ -453,4 +453,93 @@ object TerraformEngine {
         }
         return objects.map { relocated[it.id] ?: it }
     }
+
+    data class ResizeIslandResult(
+        val tiles: List<IslandTileEntity>,
+        val objects: List<PlacedObjectEntity>,
+        val tileElevations: Map<String, Int>,
+        val bridgeTiles: Set<String>,
+        val stairTiles: Set<String>,
+        val offsetX: Int,
+        val offsetY: Int
+    )
+
+    /**
+     * Centers the existing island inside a new [newWidth] × [newHeight] grid, preserving
+     * sculpted terrain, cliffs, bridges, and stairs, and safely relocating any buildings
+     * or objects onto dry land when shrinking.
+     */
+    fun resizeIsland(
+        oldWidth: Int,
+        oldHeight: Int,
+        newWidth: Int,
+        newHeight: Int,
+        currentTiles: List<IslandTileEntity>,
+        currentObjects: List<PlacedObjectEntity>,
+        currentElevations: Map<String, Int>,
+        currentBridges: Set<String>,
+        currentStairs: Set<String>
+    ): ResizeIslandResult {
+        val offsetX = (newWidth - oldWidth) / 2
+        val offsetY = (newHeight - oldHeight) / 2
+        val oldMap = currentTiles.associateBy { tileKey(it.x, it.y) }
+
+        val newTiles = mutableListOf<IslandTileEntity>()
+        for (y in 0 until newHeight) {
+            for (x in 0 until newWidth) {
+                val edgeDist = minOf(x, y, newWidth - 1 - x, newHeight - 1 - y)
+                val oldKey = tileKey(x - offsetX, y - offsetY)
+                val preserved = oldMap[oldKey]
+                val type = when {
+                    edgeDist == 0 -> TileType.DEEP_WATER.name
+                    edgeDist == 1 -> TileType.WATER.name
+                    preserved != null -> preserved.tileType
+                    edgeDist == 2 -> TileType.SAND.name
+                    else -> TileType.GRASS.name
+                }
+                newTiles += IslandTileEntity(tileKey(x, y), x, y, type)
+            }
+        }
+
+        val dryTileKeys = newTiles.filter { !isWater(it.tileType) }.map { tileKey(it.x, it.y) }.toSet()
+        val waterTileKeys = newTiles.filter { isWater(it.tileType) }.map { tileKey(it.x, it.y) }.toSet()
+
+        fun shiftKey(k: String): String? {
+            val parts = k.split("_")
+            if (parts.size != 2) return null
+            val nx = (parts[0].toIntOrNull() ?: return null) + offsetX
+            val ny = (parts[1].toIntOrNull() ?: return null) + offsetY
+            return if (nx in 1 until (newWidth - 1) && ny in 1 until (newHeight - 1)) tileKey(nx, ny) else null
+        }
+
+        val shiftedElevations = currentElevations.mapNotNull { (k, v) ->
+            shiftKey(k)?.takeIf { it in dryTileKeys }?.let { it to v.coerceIn(1, 2) }
+        }.toMap()
+        val shiftedBridges = currentBridges.mapNotNull { k ->
+            shiftKey(k)?.takeIf { it in waterTileKeys }
+        }.toSet()
+        val shiftedStairs = currentStairs.mapNotNull { k ->
+            shiftKey(k)?.takeIf { it in dryTileKeys }
+        }.toSet()
+
+        val shiftedRawObjects = currentObjects.map { obj ->
+            val maxX = (newWidth - obj.spanX.coerceAtLeast(1) - 1).coerceAtLeast(1)
+            val maxY = (newHeight - obj.spanY.coerceAtLeast(1) - 1).coerceAtLeast(1)
+            obj.copy(
+                tileX = (obj.tileX + offsetX).coerceIn(1, maxX),
+                tileY = (obj.tileY + offsetY).coerceIn(1, maxY)
+            )
+        }
+        val safeObjects = relocateObjectsSafely(shiftedRawObjects, newTiles, newWidth, newHeight)
+
+        return ResizeIslandResult(
+            tiles = newTiles,
+            objects = safeObjects,
+            tileElevations = shiftedElevations,
+            bridgeTiles = shiftedBridges,
+            stairTiles = shiftedStairs,
+            offsetX = offsetX,
+            offsetY = offsetY
+        )
+    }
 }

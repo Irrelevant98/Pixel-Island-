@@ -455,6 +455,22 @@ data class BuildingFloorsState(
     fun configFor(floor: BuildingFloor): FloorConfig = configs[floor.name] ?: FloorConfig()
 }
 
+enum class IslandSizePreset(
+    val label: String,
+    val width: Int,
+    val height: Int,
+    val emoji: String,
+    val subtitle: String
+) {
+    TINY("Small", 12, 9, "🪨", "Compact small hideaway"),
+    COZY("Cozy", 16, 12, "🌿", "Classic starter island"),
+    MEDIUM("Medium", 22, 16, "🏡", "Roomy village & gardens"),
+    LARGE("Large", 28, 21, "🌴", "Spacious resort island"),
+    HUGE("Huge", 36, 26, "🗺️", "Massive town & coastlines");
+
+    val sizeLabel: String get() = "${width}×${height}"
+}
+
 enum class IslandShapePreset(val label: String, val emoji: String, val subtitle: String) {
     CRESCENT("Crescent", "🌙", "Curved moon bay wrapped around a calm lagoon"),
     ATOLL("Atoll", "🏝️", "Ring island enclosing a sparkling central pool"),
