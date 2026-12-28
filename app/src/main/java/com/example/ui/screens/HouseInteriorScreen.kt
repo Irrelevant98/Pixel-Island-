@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
+import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -60,13 +62,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.CharacterEntity
+import com.example.data.local.IslandExtrasStore
 import com.example.data.model.AssetCategory
 import com.example.data.model.BuildingFloor
 import com.example.data.model.BuildingFloorsState
@@ -103,6 +109,8 @@ fun HouseInteriorScreen(
     val sleepingMap by vm.sleepingMap.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val islandExtras by vm.islandExtras.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var editingPosterSlot by remember { mutableStateOf<Int?>(null) }
 
     DisposableEffect(buildingId) {
         vm.setIndoorMusicContext(true)
@@ -484,23 +492,44 @@ fun HouseInteriorScreen(
                                 }
                             }
                         }
+                        val floorPosters = remember(islandExtras.wallPosters, activeFloorKey) {
+                            islandExtras.wallPosters.filter { it.floorStorageKey == activeFloorKey }.associateBy { it.slotIndex }
+                        }
                         Row(
                             modifier = Modifier.fillMaxSize(),
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            repeat(3) {
+                            repeat(3) { slotIdx ->
+                                val poster = floorPosters[slotIdx]
+                                val card = poster?.let { p -> islandExtras.postcards.firstOrNull { it.id == p.postcardId } }
+                                val posterBmp = remember(card?.id) {
+                                    if (card != null) {
+                                        val file = IslandExtrasStore.postcardFile(context.filesDir, card.fileName)
+                                        if (file.exists()) runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() else null
+                                    } else null
+                                }
                                 Box(
                                     Modifier
-                                        .size(width = 44.dp, height = 18.dp)
+                                        .size(width = 48.dp, height = 22.dp)
                                         .clip(RoundedCornerShape(3.dp))
-                                        .background(if (isNight) Color(0xFF283A63) else Color(0xFF9CE0E8))
-                                        .border(2.dp, IslandPalette.InteriorWallTrim, RoundedCornerShape(3.dp)),
-                                    contentAlignment = Alignment.CenterEnd
+                                        .background(if (posterBmp != null) Color(0xFFFFF8E1) else if (isNight) Color(0xFF283A63) else Color(0xFF9CE0E8))
+                                        .border(2.dp, if (posterBmp != null) SunlitGold else IslandPalette.InteriorWallTrim, RoundedCornerShape(3.dp))
+                                        .clickable { editingPosterSlot = slotIdx }
+                                        .testTag("wall_poster_slot_$slotIdx"),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    if (isNight) {
+                                    if (posterBmp != null) {
+                                        Image(
+                                            bitmap = posterBmp.asImageBitmap(),
+                                            contentDescription = card?.caption ?: "Framed postcard",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize().padding(1.dp)
+                                        )
+                                    } else if (isNight) {
                                         Box(
                                             Modifier
+                                                .align(Alignment.CenterEnd)
                                                 .padding(end = 6.dp, bottom = 4.dp)
                                                 .size(5.dp)
                                                 .clip(RoundedCornerShape(2.dp))
@@ -1127,6 +1156,79 @@ fun HouseInteriorScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingRemoveFloor = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Wall Poster / Framed Postcard Slot Picker
+    val pSlot = editingPosterSlot
+    if (pSlot != null) {
+        val currentPoster = islandExtras.wallPosters.firstOrNull {
+            it.floorStorageKey == activeFloorKey && it.slotIndex == pSlot
+        }
+        AlertDialog(
+            onDismissRequest = { editingPosterSlot = null },
+            title = { Text("Wall Frame #${pSlot + 1} 🖼️") },
+            text = {
+                if (islandExtras.postcards.isEmpty()) {
+                    Text(
+                        "Save a postcard to your Island Photo Album first (camera button on the Island screen), then tap any wall frame to hang it here!",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        islandExtras.postcards.forEach { card ->
+                            val file = IslandExtrasStore.postcardFile(context.filesDir, card.fileName)
+                            val bmp = remember(card.id) {
+                                if (file.exists()) runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() else null
+                            }
+                            Surface(
+                                onClick = {
+                                    vm.hangPostcardPoster(buildingId, activeFloor, card.id, pSlot)
+                                    editingPosterSlot = null
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (currentPoster?.postcardId == card.id) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth().testTag("pick_poster_${card.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = card.caption,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.size(width = 56.dp, height = 38.dp).clip(RoundedCornerShape(6.dp))
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(card.caption, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${card.season} • ${card.lighting}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (currentPoster != null) {
+                    TextButton(onClick = {
+                        vm.removeWallPoster(currentPoster.id)
+                        editingPosterSlot = null
+                    }) { Text("Take Down") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingPosterSlot = null }) { Text("Close") }
             }
         )
     }

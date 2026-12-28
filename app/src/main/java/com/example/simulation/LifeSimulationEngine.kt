@@ -917,9 +917,10 @@ object LifeSimulationEngine {
         existing: List<BeachShell>,
         tiles: List<IslandTileEntity>,
         objects: List<PlacedObjectEntity>,
-        maxCount: Int = 3
+        maxCount: Int = 3,
+        maxNewPerSpawn: Int = maxCount
     ): List<BeachShell> {
-        if (existing.size >= maxCount) return existing
+        if (existing.size >= maxCount || maxNewPerSpawn <= 0) return existing
         val occupied = mutableSetOf<Pair<Int, Int>>()
         objects.forEach { obj ->
             for (dx in 0 until obj.spanX.coerceAtLeast(1)) {
@@ -934,9 +935,11 @@ object LifeSimulationEngine {
         }.shuffled(rng)
         val out = existing.toMutableList()
         var idx = 0
-        while (out.size < maxCount && idx < openSand.size) {
+        var added = 0
+        while (out.size < maxCount && added < maxNewPerSpawn && idx < openSand.size) {
             val t = openSand[idx++]
             out.add(BeachShell("shell_${t.x}_${t.y}_${System.currentTimeMillis() % 9999}", t.x, t.y, reward = if (rng.nextFloat() < 0.25f) 10 else 5))
+            added++
         }
         return out
     }

@@ -158,6 +158,26 @@ class PixelSoundEngine(private val scope: CoroutineScope) {
         }
     }
 
+    /** Soft water plip when casting a fishing line or when a fish nibbles. */
+    fun playSplash() {
+        if (!sfxEnabled) return
+        scope.launch(Dispatchers.Default) {
+            playTone(392.0, 45, 0.11)
+            delay(38)
+            playTone(293.66, 75, 0.10)
+        }
+    }
+
+    /** Gentle double chirp alerting the player that a fish is biting the bobber. */
+    fun playBiteAlert() {
+        if (!sfxEnabled) return
+        scope.launch(Dispatchers.Default) {
+            playTone(783.99, 55, 0.14)
+            delay(45)
+            playTone(1046.5, 95, 0.15)
+        }
+    }
+
     private fun playCustomSfxIfAssigned(slot: ChipSfxSlot): Boolean {
         if (!sfxEnabled) return true
         val pcm = synchronized(customSfxPcm) { customSfxPcm[slot] } ?: return false

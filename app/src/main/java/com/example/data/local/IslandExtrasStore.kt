@@ -1,7 +1,10 @@
 package com.example.data.local
 
 import com.example.data.model.BuildingFloorsState
+import com.example.data.model.GardenPlot
+import com.example.data.model.IslandSlotSummary
 import com.example.data.model.SavedPostcard
+import com.example.data.model.WallPoster
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -19,7 +22,16 @@ data class IslandExtrasState(
     val buildingFloors: Map<String, BuildingFloorsState> = emptyMap(),
     val tileElevations: Map<String, Int> = emptyMap(), // "x_y" -> 0..2
     val bridgeTiles: Set<String> = emptySet(),
-    val stairTiles: Set<String> = emptySet()
+    val stairTiles: Set<String> = emptySet(),
+    val gardenPlots: List<GardenPlot> = emptyList(),
+    val pantry: Map<String, Int> = emptyMap(),
+    val villagerJobs: Map<String, String> = emptyMap(), // charId -> VillagerJob.name
+    val villagerBirthdays: Map<String, String> = emptyMap(), // charId -> "M-D"
+    val wallPosters: List<WallPoster> = emptyList(),
+    val extraAccessories: Map<String, List<String>> = emptyMap(), // charId -> additional layered assetIds
+    val activeSlotIndex: Int = 1,
+    val islandSlotsMeta: List<IslandSlotSummary> = emptyList(),
+    val fishBestSizes: Map<String, Float> = emptyMap() // fishSpecies.id -> best length in cm
 ) {
     fun normalizedForToday(today: String = IslandExtrasStore.todayKey()): IslandExtrasState {
         return if (dailyTasksDate == today) this

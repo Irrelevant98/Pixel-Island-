@@ -49,9 +49,20 @@ import com.example.data.model.ShopItem
 import com.example.data.model.TerraformBrush
 import com.example.data.model.TileType
 import com.example.data.model.isBedItem
+import com.example.data.local.IslandSlotSnapshot
+import com.example.data.local.IslandSlotStore
+import com.example.data.model.CozyRecipe
+import com.example.data.model.CropType
+import com.example.data.model.FishCatchResult
+import com.example.data.model.FishSpecies
+import com.example.data.model.GardenPlot
+import com.example.data.model.PantryLabels
+import com.example.data.model.VillagerJob
+import com.example.data.model.WallPoster
 import com.example.data.repository.PixelIslandRepository
 import com.example.data.seed.StarterAssets
 import com.example.graphics.PixelBitmapUtils
+import com.example.simulation.CozyActivitiesEngine
 import com.example.simulation.LifeSimulationEngine
 import com.example.simulation.TerraformEngine
 import kotlinx.coroutines.delay
@@ -174,45 +185,108 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
     )
 
     private val terraformUndoStack = ArrayDeque<TerraformSnapshot>()
+    private val terraformRedoStack = ArrayDeque<TerraformSnapshot>()
+    private var activeStrokeCaptured = false
     private val _canUndoTerraform = MutableStateFlow(false)
     val canUndoTerraform: StateFlow<Boolean> = _canUndoTerraform.asStateFlow()
 
     private val _undoTerraformCount = MutableStateFlow(0)
     val undoTerraformCount: StateFlow<Int> = _undoTerraformCount.asStateFlow()
 
-    fun setIslandEditingMode(editing: Boolean) {
-        _isIslandEditing.value = editing
+    private val _canRedoTerraform = MutableStateFlow(false)
+    val canRedoTerraform: StateFlow<Boolean> = _canRedoTerraform.asStateFlow()
+
+    private val _redoTerraformCount = MutableStateFlow(0)
+    val redoTerraformCount: StateFlow<Int> = _redoTerraformCount.asStateFlow()
+
+    private val _followingCharacterId = MutableStateFlow<String?>(null)
+    val followingCharacterId: StateFlow<String?> = _followingCharacterId.asStateFlow()
+
+    fun followCharacter(characterId: String?) {
+        _followingCharacterId.value = characterId
+        if (characterId != null) {
+            val name = characters.value.firstOrNull { it.id == characterId }?.name ?: "villager"
+            sound.playPop()
+            emitToast("Following $name! Drag the map anytime to stop.")
+        }
     }
 
-    private fun pushTerraformSnapshot(description: String) {
+    fun setIslandEditingMode(editing: Boolean) {
+        _isIslandEditing.value = editing
+        if (editing) _followingCharacterId.value = null
+    }
+
+    private fun captureCurrentTerraformSnapshot(description: String): TerraformSnapshot? {
         val currentTiles = tiles.value
-        if (currentTiles.isEmpty()) return
+        if (currentTiles.isEmpty()) return null
         val s = settings.value
         val ext = _islandExtras.value
+        return TerraformSnapshot(
+            tiles = currentTiles.toList(),
+            objects = placedObjects.value.toList(),
+            tileElevations = ext.tileElevations.toMap(),
+            bridgeTiles = ext.bridgeTiles.toSet(),
+            stairTiles = ext.stairTiles.toSet(),
+            width = s.islandWidth,
+            height = s.islandHeight,
+            description = description
+        )
+    }
+
+    private fun syncTerraformStackCounts() {
+        _canUndoTerraform.value = terraformUndoStack.isNotEmpty()
+        _undoTerraformCount.value = terraformUndoStack.size
+        _canRedoTerraform.value = terraformRedoStack.isNotEmpty()
+        _redoTerraformCount.value = terraformRedoStack.size
+    }
+
+    private fun pushTerraformSnapshot(description: String, clearRedo: Boolean = true) {
+        val snap = captureCurrentTerraformSnapshot(description) ?: return
         if (terraformUndoStack.size >= 25) {
             terraformUndoStack.removeFirst()
         }
-        terraformUndoStack.addLast(
-            TerraformSnapshot(
-                tiles = currentTiles.toList(),
-                objects = placedObjects.value.toList(),
-                tileElevations = ext.tileElevations.toMap(),
-                bridgeTiles = ext.bridgeTiles.toSet(),
-                stairTiles = ext.stairTiles.toSet(),
-                width = s.islandWidth,
-                height = s.islandHeight,
-                description = description
-            )
-        )
-        _canUndoTerraform.value = true
-        _undoTerraformCount.value = terraformUndoStack.size
+        terraformUndoStack.addLast(snap)
+        if (clearRedo) terraformRedoStack.clear()
+        syncTerraformStackCounts()
     }
 
-    fun undoTerraform() {
-        val snap = terraformUndoStack.removeLastOrNull() ?: return
-        _canUndoTerraform.value = terraformUndoStack.isNotEmpty()
-        _undoTerraformCount.value = terraformUndoStack.size
+    fun beginTerraformStroke(description: String) {
+        activeStrokeCaptured = false
+        val snap = captureCurrentTerraformSnapshot(description) ?: return
+        if (terraformUndoStack.size >= 25) terraformUndoStack.removeFirst()
+        terraformUndoStack.addLast(snap)
+        terraformRedoStack.clear()
+        activeStrokeCaptured = true
+        syncTerraformStackCounts()
+    }
 
+    fun endTerraformStroke() {
+        activeStrokeCaptured = false
+    }
+
+    private fun clampEntitiesToBounds(width: Int, height: Int) {
+        val maxX = (width - 2).coerceAtLeast(1).toFloat()
+        val maxY = (height - 2).coerceAtLeast(1).toFloat()
+        _charPositions.value = _charPositions.value.mapValues { (_, st) ->
+            st.copy(
+                x = st.x.coerceIn(1f, maxX),
+                y = st.y.coerceIn(1f, maxY),
+                targetX = st.targetX.coerceIn(1f, maxX),
+                targetY = st.targetY.coerceIn(1f, maxY),
+                pathWaypoints = emptyList()
+            )
+        }
+        _petPositions.value = _petPositions.value.mapValues { (_, pt) ->
+            pt.copy(
+                x = pt.x.coerceIn(1f, maxX),
+                y = pt.y.coerceIn(1f, maxY),
+                targetX = pt.targetX.coerceIn(1f, maxX),
+                targetY = pt.targetY.coerceIn(1f, maxY)
+            )
+        }
+    }
+
+    private fun applyTerraformSnapshot(snap: TerraformSnapshot) {
         val ext = _islandExtras.value
         persistIslandExtras(
             ext.copy(
@@ -221,23 +295,7 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
                 stairTiles = snap.stairTiles
             )
         )
-        _charPositions.value = _charPositions.value.mapValues { (_, st) ->
-            st.copy(
-                x = st.x.coerceIn(1f, (snap.width - 2).toFloat()),
-                y = st.y.coerceIn(1f, (snap.height - 2).toFloat()),
-                targetX = st.targetX.coerceIn(1f, (snap.width - 2).toFloat()),
-                targetY = st.targetY.coerceIn(1f, (snap.height - 2).toFloat()),
-                pathWaypoints = emptyList()
-            )
-        }
-        _petPositions.value = _petPositions.value.mapValues { (_, pt) ->
-            pt.copy(
-                x = pt.x.coerceIn(1f, (snap.width - 2).toFloat()),
-                y = pt.y.coerceIn(1f, (snap.height - 2).toFloat()),
-                targetX = pt.targetX.coerceIn(1f, (snap.width - 2).toFloat()),
-                targetY = pt.targetY.coerceIn(1f, (snap.height - 2).toFloat())
-            )
-        }
+        clampEntitiesToBounds(snap.width, snap.height)
         viewModelScope.launch {
             repo.replaceAllTiles(snap.tiles)
             if (snap.objects.isNotEmpty()) {
@@ -248,8 +306,29 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
                 repo.updateSettings { it.copy(islandWidth = snap.width, islandHeight = snap.height) }
             }
             sound.playPop()
-            emitToast("Undid ${snap.description}!")
         }
+    }
+
+    fun undoTerraform() {
+        val snap = terraformUndoStack.removeLastOrNull() ?: return
+        captureCurrentTerraformSnapshot(snap.description)?.let { current ->
+            if (terraformRedoStack.size >= 25) terraformRedoStack.removeFirst()
+            terraformRedoStack.addLast(current)
+        }
+        syncTerraformStackCounts()
+        applyTerraformSnapshot(snap)
+        emitToast("Undid ${snap.description}!")
+    }
+
+    fun redoTerraform() {
+        val snap = terraformRedoStack.removeLastOrNull() ?: return
+        captureCurrentTerraformSnapshot(snap.description)?.let { current ->
+            if (terraformUndoStack.size >= 25) terraformUndoStack.removeFirst()
+            terraformUndoStack.addLast(current)
+        }
+        syncTerraformStackCounts()
+        applyTerraformSnapshot(snap)
+        emitToast("Redid ${snap.description}!")
     }
 
     init {
@@ -258,7 +337,8 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
             _chipLibrary.value = loadedChips
             sound.applyAssignments(loadedChips)
             val loadedExtras = IslandExtrasStore.load(application.filesDir)
-            _islandExtras.value = loadedExtras
+            val summaries = IslandSlotStore.listSummaries(application.filesDir)
+            _islandExtras.value = loadedExtras.copy(islandSlotsMeta = summaries)
             sound.musicVolume = loadedExtras.musicVolume
             repo.ensureSeeded()
             _isReady.value = true
@@ -422,6 +502,7 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
     private fun startSimulationLoop() {
         viewModelScope.launch {
             var tickCount = 0
+            var lastShellSpawnMs = 0L
             while (isActive) {
                 val s = settings.value
                 val delayMs = if (s.reducedMotion) 1200L else 420L
@@ -520,21 +601,52 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
 
-                // Spawn collectible shiny beach shells on open sand tiles
-                if (tickCount == 0 || tickCount % 40 == 0) {
+                // Spawn collectible shiny beach shells gently: at most 1 new shell every 3 minutes (up to 3 total)
+                val nowShellMs = System.currentTimeMillis()
+                if (nowShellMs - lastShellSpawnMs >= 180_000L) {
                     val spawned = LifeSimulationEngine.spawnBeachShells(
                         existing = _beachShells.value,
                         tiles = worldTiles,
                         objects = allObjects,
-                        maxCount = 3
+                        maxCount = 3,
+                        maxNewPerSpawn = 1
                     )
                     if (spawned != _beachShells.value) _beachShells.value = spawned
+                    lastShellSpawnMs = nowShellMs
                 }
                 tickCount++
 
                 // Every ~28 ticks, run an autonomous social interaction if two awake outdoor islanders are close
                 val awakeChars = chars.filter { ch ->
                     ch.id !in _sleepingMap.value && nextPositions[ch.id]?.insideBuildingId == null
+                }
+                // Every ~18 ticks, gently nudge a villager with a job toward their work spot & show a cozy bubble
+                if (tickCount % 18 == 0 && awakeChars.isNotEmpty()) {
+                    val workers = awakeChars.filter { ch ->
+                        val j = _islandExtras.value.villagerJobs[ch.id]
+                        j != null && j != VillagerJob.NONE.name
+                    }
+                    workers.randomOrNull()?.let { worker ->
+                        val job = VillagerJob.fromName(_islandExtras.value.villagerJobs[worker.id])
+                        val spot = CozyActivitiesEngine.suggestJobSpot(
+                            job = job,
+                            objects = allObjects,
+                            tiles = worldTiles,
+                            gardenPlots = _islandExtras.value.gardenPlots
+                        )
+                        val cur = _charPositions.value[worker.id]
+                        if (cur != null && job != VillagerJob.NONE) {
+                            val now = System.currentTimeMillis()
+                            _charPositions.value = _charPositions.value + (worker.id to cur.copy(
+                                targetX = spot?.x?.toFloat() ?: cur.targetX,
+                                targetY = spot?.y?.toFloat() ?: cur.targetY,
+                                activity = job.label,
+                                bubbleText = job.bubbleText,
+                                bubbleIcon = "star",
+                                bubbleUntilMs = now + 4200L
+                            ))
+                        }
+                    }
                 }
                 if (tickCount % 28 == 0 && awakeChars.size >= 2) {
                     val pairs = mutableListOf<Pair<CharacterEntity, CharacterEntity>>()
@@ -872,7 +984,7 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     // --- Island Terraforming ---
-    fun applyTerraformBrush(x: Int, y: Int, brush: TerraformBrush, brushSize: Int) {
+    fun applyTerraformBrush(x: Int, y: Int, brush: TerraformBrush, brushSize: Int, recordUndo: Boolean = true) {
         val s = settings.value
         val ext = _islandExtras.value
         val result = TerraformEngine.applyBrush(
@@ -894,7 +1006,9 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
         ) {
             return
         }
-        pushTerraformSnapshot(brush.label.lowercase())
+        if (recordUndo && !activeStrokeCaptured) {
+            pushTerraformSnapshot(brush.label.lowercase())
+        }
         persistIslandExtras(
             ext.copy(
                 tileElevations = result.tileElevations,
@@ -1094,18 +1208,26 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
         emitToast("Applied ${preset.label} floor plan to ${floor.displayLabel}!")
     }
 
+    private fun incrementPantry(key: String, amount: Int = 1, base: IslandExtrasState = _islandExtras.value) {
+        val nextPantry = base.pantry.toMutableMap()
+        nextPantry[key] = (nextPantry[key] ?: 0) + amount
+        persistIslandExtras(base.copy(pantry = nextPantry))
+    }
+
     fun collectBonusShell() {
+        incrementPantry("shell")
         viewModelScope.launch {
             repo.addShells(15)
             sound.playCoin()
             markDailyTaskComplete("collect_shell")
-            emitToast("Found 15 shiny beach shells! (+15)")
+            emitToast("Found 15 shiny beach shells! (+15 & +1 crafting shell)")
         }
     }
 
     fun collectBeachShell(shell: BeachShell) {
         if (_beachShells.value.none { it.id == shell.id }) return
         _beachShells.value = _beachShells.value.filterNot { it.id == shell.id }
+        incrementPantry("shell")
         viewModelScope.launch {
             repo.addShells(shell.reward)
             sound.playCoin()
@@ -1796,6 +1918,268 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
             emitToast("Set '$name' as ${slot.label}!")
         } else {
             emitToast("Reset ${slot.label} to default.")
+        }
+    }
+
+    // --- Cozy Activities: Fishing, Gardening, Cooking/Crafting, Jobs, Birthdays, Posters, Layered Accessories, Slots ---
+    fun catchFishAt(tileX: Int, tileY: Int, isPerfect: Boolean = false, isEvening: Boolean = false): FishCatchResult {
+        val s = settings.value
+        val tileMap = tiles.value.associateBy { it.x to it.y }
+        val isOcean = CozyActivitiesEngine.isOceanTile(tileX, tileY, s.islandWidth, s.islandHeight, tileMap)
+        val caught = CozyActivitiesEngine.pickFish(isOceanEdge = isOcean, isEvening = isEvening)
+        val sizeCm = CozyActivitiesEngine.computeFishLengthCm(caught, isPerfect)
+        val bonusShells = if (isPerfect) 5 else 0
+        val totalShells = caught.shellValue + bonusShells
+
+        val ext = _islandExtras.value
+        val prevBest = ext.fishBestSizes[caught.id]
+        val isNewRecord = prevBest == null || sizeCm > prevBest
+        val nextBest = if (isNewRecord) ext.fishBestSizes + (caught.id to sizeCm) else ext.fishBestSizes
+        val nextPantry = ext.pantry.toMutableMap().apply {
+            this[caught.pantryKey] = (this[caught.pantryKey] ?: 0) + 1
+        }
+        persistIslandExtras(ext.copy(pantry = nextPantry, fishBestSizes = nextBest))
+
+        viewModelScope.launch {
+            repo.addShells(totalShells)
+            if (isPerfect) sound.playHeart() else sound.playCoin()
+            val recText = if (isNewRecord) " New record!" else ""
+            emitToast("Caught ${caught.emoji} ${caught.label} ($sizeCm cm)! +$totalShells Shells.$recText")
+        }
+        return FishCatchResult(
+            species = caught,
+            sizeCm = sizeCm,
+            isNewRecord = isNewRecord,
+            isPerfect = isPerfect,
+            bonusShells = bonusShells,
+            totalShells = totalShells
+        )
+    }
+
+    fun plantCrop(tileX: Int, tileY: Int, cropType: CropType) {
+        val ext = _islandExtras.value
+        if (ext.gardenPlots.any { it.tileX == tileX && it.tileY == tileY }) return
+        val plot = GardenPlot(
+            id = "plot_${tileX}_${tileY}_${UUID.randomUUID().toString().take(4)}",
+            tileX = tileX,
+            tileY = tileY,
+            cropTypeName = cropType.name,
+            plantedAtMs = System.currentTimeMillis(),
+            watered = false
+        )
+        persistIslandExtras(ext.copy(gardenPlots = ext.gardenPlots + plot))
+        sound.playPlace()
+        emitToast("Planted ${cropType.ripeEmoji} ${cropType.label}! Water to grow 2× faster.")
+    }
+
+    fun waterGardenPlot(plotId: String) {
+        val ext = _islandExtras.value
+        val next = ext.gardenPlots.map { if (it.id == plotId) it.copy(watered = true) else it }
+        persistIslandExtras(ext.copy(gardenPlots = next))
+        sound.playPop()
+        emitToast("Watered plot! It'll grow twice as fast 💧")
+    }
+
+    fun harvestGardenPlot(plotId: String) {
+        val ext = _islandExtras.value
+        val plot = ext.gardenPlots.firstOrNull { it.id == plotId } ?: return
+        val crop = plot.cropType
+        val nextPantry = ext.pantry.toMutableMap()
+        nextPantry[crop.pantryKey] = (nextPantry[crop.pantryKey] ?: 0) + 1
+        persistIslandExtras(
+            ext.copy(
+                gardenPlots = ext.gardenPlots.filterNot { it.id == plotId },
+                pantry = nextPantry
+            )
+        )
+        viewModelScope.launch {
+            repo.addShells(crop.sellValue)
+            sound.playCoin()
+            emitToast("Harvested ${crop.ripeEmoji} ${crop.label}! (+${crop.sellValue} Shells)")
+        }
+    }
+
+    fun removeGardenPlot(plotId: String) {
+        val ext = _islandExtras.value
+        persistIslandExtras(ext.copy(gardenPlots = ext.gardenPlots.filterNot { it.id == plotId }))
+        sound.playPop()
+        emitToast("Cleared garden plot.")
+    }
+
+    fun craftCozyRecipe(recipe: CozyRecipe) {
+        val ext = _islandExtras.value
+        val nextPantry = CozyActivitiesEngine.craftRecipe(recipe, ext.pantry)
+        if (nextPantry == null) {
+            sound.playSoftError()
+            emitToast("Need more ingredients for ${recipe.label}!")
+            return
+        }
+        persistIslandExtras(ext.copy(pantry = nextPantry))
+        viewModelScope.launch {
+            repo.addShells(recipe.shellReward)
+            sound.playCoin()
+            markDailyTaskComplete("cozy_rest")
+            emitToast("Crafted ${recipe.emoji} ${recipe.label}! (+${recipe.shellReward} Shells)")
+        }
+    }
+
+    fun giftPantryItemToCharacter(characterId: String, itemKey: String) {
+        val ch = characters.value.firstOrNull { it.id == characterId } ?: return
+        val ext = _islandExtras.value
+        val count = ext.pantry[itemKey] ?: 0
+        if (count <= 0) return
+        val nextPantry = ext.pantry.toMutableMap()
+        if (count <= 1) nextPantry.remove(itemKey) else nextPantry[itemKey] = count - 1
+        persistIslandExtras(ext.copy(pantry = nextPantry))
+        val recipe = CozyRecipe.entries.firstOrNull { it.outputKey == itemKey }
+        val moodBoost = recipe?.moodBoost ?: 10
+        val label = PantryLabels.labelFor(itemKey)
+        val emoji = PantryLabels.emojiFor(itemKey)
+        val now = System.currentTimeMillis()
+        _charPositions.value = _charPositions.value[ch.id]?.let { cur ->
+            _charPositions.value + (ch.id to cur.copy(
+                bubbleText = "Thank you for the $label! $emoji",
+                bubbleIcon = "heart",
+                bubbleUntilMs = now + 4500L
+            ))
+        } ?: _charPositions.value
+        viewModelScope.launch {
+            repo.saveCharacter(ch.copy(mood = (ch.mood + moodBoost).coerceIn(10, 100)))
+            repo.logLifeEvent("Shared $emoji $label with ${ch.name}!", "heart", listOf(ch.id), "SOCIAL")
+            markDailyTaskComplete("chat_or_gift")
+            sound.playHeart()
+            emitToast("${ch.name} loved the $emoji $label! (+$moodBoost mood)")
+        }
+    }
+
+    fun setVillagerJob(characterId: String, job: VillagerJob) {
+        val ext = _islandExtras.value
+        val nextJobs = ext.villagerJobs.toMutableMap()
+        if (job == VillagerJob.NONE) nextJobs.remove(characterId) else nextJobs[characterId] = job.name
+        persistIslandExtras(ext.copy(villagerJobs = nextJobs))
+        val name = characters.value.firstOrNull { it.id == characterId }?.name ?: "Villager"
+        sound.playPop()
+        emitToast(if (job == VillagerJob.NONE) "$name is now free-roaming." else "$name is now the island's ${job.emoji} ${job.label}!")
+    }
+
+    fun setVillagerBirthday(characterId: String, month: Int, day: Int) {
+        val ext = _islandExtras.value
+        val next = ext.villagerBirthdays.toMutableMap()
+        next[characterId] = "${month.coerceIn(1, 12)}-${day.coerceIn(1, 28)}"
+        persistIslandExtras(ext.copy(villagerBirthdays = next))
+        val name = characters.value.firstOrNull { it.id == characterId }?.name ?: "Villager"
+        sound.playPop()
+        emitToast("Set $name's birthday to ${CozyActivitiesEngine.formatMonthDay(month, day)} 🎂")
+    }
+
+    fun toggleLayeredAccessory(characterId: String, assetId: String) {
+        val ext = _islandExtras.value
+        val current = ext.extraAccessories[characterId]?.toMutableList() ?: mutableListOf()
+        val added = if (assetId in current) {
+            current.remove(assetId)
+            false
+        } else {
+            if (current.size >= 4) current.removeAt(0)
+            current.add(assetId)
+            true
+        }
+        val nextMap = ext.extraAccessories.toMutableMap()
+        if (current.isEmpty()) nextMap.remove(characterId) else nextMap[characterId] = current
+        persistIslandExtras(ext.copy(extraAccessories = nextMap))
+        sound.playPop()
+        emitToast(if (added) "Layered accessory added!" else "Layered accessory removed.")
+    }
+
+    fun hangPostcardPoster(buildingId: String, floor: BuildingFloor, postcardId: String, slotIndex: Int) {
+        val ext = _islandExtras.value
+        val key = floor.storageKey(buildingId)
+        val clampedSlot = slotIndex.coerceIn(0, 2)
+        val filtered = ext.wallPosters.filterNot { it.floorStorageKey == key && it.slotIndex == clampedSlot }
+        val poster = WallPoster(
+            id = "poster_${UUID.randomUUID().toString().take(8)}",
+            floorStorageKey = key,
+            postcardId = postcardId,
+            slotIndex = clampedSlot
+        )
+        persistIslandExtras(ext.copy(wallPosters = filtered + poster))
+        sound.playPlace()
+        emitToast("Hung postcard frame on wall slot ${clampedSlot + 1}!")
+    }
+
+    fun removeWallPoster(posterId: String) {
+        val ext = _islandExtras.value
+        persistIslandExtras(ext.copy(wallPosters = ext.wallPosters.filterNot { it.id == posterId }))
+        sound.playPop()
+        emitToast("Removed wall poster.")
+    }
+
+    fun saveIslandToSlot(slotIndex: Int, customName: String = "") {
+        val idx = slotIndex.coerceIn(1, 3)
+        val s = settings.value
+        val ext = _islandExtras.value
+        val existingName = ext.islandSlotsMeta.firstOrNull { it.slotIndex == idx }?.name
+        val slotName = customName.trim().ifBlank { existingName ?: "Island Slot $idx" }
+        val snap = IslandSlotSnapshot(
+            slotIndex = idx,
+            name = slotName,
+            width = s.islandWidth,
+            height = s.islandHeight,
+            tiles = tiles.value.toList(),
+            objects = placedObjects.value.toList(),
+            tileElevations = ext.tileElevations,
+            bridgeTiles = ext.bridgeTiles,
+            stairTiles = ext.stairTiles,
+            gardenPlots = ext.gardenPlots
+        )
+        val ok = IslandSlotStore.saveSlot(getApplication<Application>().filesDir, snap)
+        if (ok) {
+            val summaries = IslandSlotStore.listSummaries(getApplication<Application>().filesDir)
+            persistIslandExtras(ext.copy(activeSlotIndex = idx, islandSlotsMeta = summaries))
+            sound.playCoin()
+            emitToast("Saved '$slotName' to Slot $idx!")
+        } else {
+            sound.playSoftError()
+            emitToast("Could not save island slot.")
+        }
+    }
+
+    fun loadIslandFromSlot(slotIndex: Int) {
+        val idx = slotIndex.coerceIn(1, 3)
+        val snap = IslandSlotStore.loadSlot(getApplication<Application>().filesDir, idx)
+        if (snap == null) {
+            emitToast("Slot $idx is empty — save your island there first!")
+            return
+        }
+        pushTerraformSnapshot("switch to ${snap.name}")
+        val ext = _islandExtras.value
+        val summaries = IslandSlotStore.listSummaries(getApplication<Application>().filesDir)
+        persistIslandExtras(
+            ext.copy(
+                tileElevations = snap.tileElevations,
+                bridgeTiles = snap.bridgeTiles,
+                stairTiles = snap.stairTiles,
+                gardenPlots = snap.gardenPlots,
+                activeSlotIndex = idx,
+                islandSlotsMeta = summaries
+            )
+        )
+        clampEntitiesToBounds(snap.width, snap.height)
+        viewModelScope.launch {
+            repo.replaceAllTiles(snap.tiles)
+            repo.replaceAllObjects(snap.objects)
+            repo.updateSettings { it.copy(islandWidth = snap.width, islandHeight = snap.height) }
+            sound.playCoin()
+            emitToast("Loaded '${snap.name}' (${snap.width}×${snap.height})!")
+        }
+    }
+
+    fun renameIslandSlot(slotIndex: Int, newName: String) {
+        val updated = IslandSlotStore.renameSlot(getApplication<Application>().filesDir, slotIndex, newName)
+        if (updated != null) {
+            val summaries = IslandSlotStore.listSummaries(getApplication<Application>().filesDir)
+            persistIslandExtras(_islandExtras.value.copy(islandSlotsMeta = summaries))
+            sound.playPop()
+            emitToast("Renamed slot to '${updated.name}'.")
         }
     }
 

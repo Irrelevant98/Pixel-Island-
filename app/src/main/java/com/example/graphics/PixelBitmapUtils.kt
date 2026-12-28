@@ -36,12 +36,20 @@ object PixelBitmapUtils {
         width: Int,
         height: Int,
         pixels: IntArray
+    ): Bitmap = getOrRenderLazyBitmap(cacheKey, width, height) { pixels }
+
+    fun getOrRenderLazyBitmap(
+        cacheKey: String,
+        width: Int,
+        height: Int,
+        pixelsProvider: () -> IntArray
     ): Bitmap {
         bitmapCache.get(cacheKey)?.let { cached ->
             if (!cached.isRecycled && cached.width == width && cached.height == height) {
                 return cached
             }
         }
+        val pixels = pixelsProvider()
         val bmp = Bitmap.createBitmap(width.coerceAtLeast(1), height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         if (pixels.size == width * height) {
             bmp.setPixels(pixels, 0, width, 0, 0, width, height)

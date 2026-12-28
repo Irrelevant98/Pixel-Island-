@@ -161,6 +161,7 @@ fun LayeredCharacterSprite(
     accessoryOverlay: PixelAsset?,
     contentDescription: String?,
     modifier: Modifier = Modifier,
+    extraOverlays: List<PixelAsset> = emptyList(),
     animation: AnimationProject? = null,
     flipHorizontal: Boolean = false,
     showCheckerboard: Boolean = false
@@ -179,11 +180,15 @@ fun LayeredCharacterSprite(
         }
     }
 
+    val extraKey = remember(extraOverlays) {
+        extraOverlays.joinToString(",") { "${it.id}_${it.updatedAt}" }
+    }
     val bmp = remember(
         baseSprite?.id, baseSprite?.updatedAt,
         hairOverlay?.id, hairOverlay?.updatedAt,
         outfitOverlay?.id, outfitOverlay?.updatedAt,
         accessoryOverlay?.id, accessoryOverlay?.updatedAt,
+        extraKey,
         animation?.id, animation?.updatedAt, frameIndex, flipHorizontal
     ) {
         val activeFrame = animation?.frames?.getOrNull(frameIndex)
@@ -194,7 +199,7 @@ fun LayeredCharacterSprite(
             baseSprite != null -> PixelBitmapUtils.compositeLayers(baseSprite.width, baseSprite.height, baseSprite.layers)
             else -> IntArray(width * height)
         }
-        val overlays = listOfNotNull(hairOverlay, outfitOverlay, accessoryOverlay).map { ov ->
+        val overlays = (listOfNotNull(hairOverlay, outfitOverlay, accessoryOverlay) + extraOverlays).map { ov ->
             Triple(ov.width, ov.height, PixelBitmapUtils.compositeLayers(ov.width, ov.height, ov.layers))
         }
         val finalPixels = if (overlays.isEmpty()) basePixels else PixelBitmapUtils.compositeOverlays(width, height, basePixels, overlays)
@@ -207,6 +212,7 @@ fun LayeredCharacterSprite(
             append("_h").append(hairOverlay?.id ?: "").append(hairOverlay?.updatedAt ?: 0L)
             append("_o").append(outfitOverlay?.id ?: "").append(outfitOverlay?.updatedAt ?: 0L)
             append("_a").append(accessoryOverlay?.id ?: "").append(accessoryOverlay?.updatedAt ?: 0L)
+            if (extraKey.isNotEmpty()) append("_x").append(extraKey)
         }
         val rendered = PixelBitmapUtils.getOrRenderBitmap(key, width, height, finalPixels)
         if (flipHorizontal) PixelBitmapUtils.getOrRenderFlippedBitmap(key, rendered) else rendered

@@ -171,6 +171,11 @@ class PixelIslandRepository(private val db: PixelIslandDatabase) {
         if (objects.isNotEmpty()) db.worldDao().upsertObjects(objects)
     }
 
+    suspend fun replaceAllObjects(objects: List<PlacedObjectEntity>) = withContext(Dispatchers.IO) {
+        db.worldDao().deleteAllObjects()
+        if (objects.isNotEmpty()) db.worldDao().upsertObjects(objects)
+    }
+
     suspend fun placeObject(obj: PlacedObjectEntity) = withContext(Dispatchers.IO) {
         db.worldDao().upsertObject(obj)
     }

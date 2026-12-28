@@ -9,6 +9,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -30,8 +31,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AddCircle
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.EventNote
+import androidx.compose.material.icons.rounded.GpsFixed
+import androidx.compose.material.icons.rounded.Kitchen
+import androidx.compose.material.icons.rounded.LocalFlorist
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChatBubble
@@ -54,6 +61,7 @@ import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.Phishing
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Schedule
@@ -137,8 +145,15 @@ import com.example.data.model.isTableItem
 import com.example.graphics.PixelBitmapUtils
 import com.example.graphics.PostcardRenderer
 import com.example.graphics.ShareUtils
+import com.example.data.model.VillagerJob
+import com.example.simulation.CozyActivitiesEngine
 import com.example.simulation.LifeSimulationEngine
+import com.example.ui.components.BulletinBoardDialog
+import com.example.ui.components.CookingCraftingDialog
 import com.example.ui.components.CozyCard
+import com.example.ui.components.FishingMiniGameDialog
+import com.example.ui.components.GardenPlotDialog
+import com.example.ui.components.IslandSlotsDialog
 import com.example.ui.components.LayeredCharacterSprite
 import com.example.ui.components.MeterBar
 import com.example.ui.components.PixelSpriteImage
@@ -153,7 +168,7 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-private enum class IslandToolMode { INSPECT, TERRAIN, PLACE_ASSET, MOVE, ERASE }
+private enum class IslandToolMode { INSPECT, TERRAIN, PLACE_ASSET, MOVE, ERASE, GARDEN }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -180,6 +195,9 @@ fun IslandScreen(
     val unlocked by vm.unlockedItems.collectAsStateWithLifecycle()
     val canUndoTerraform by vm.canUndoTerraform.collectAsStateWithLifecycle()
     val undoTerraformCount by vm.undoTerraformCount.collectAsStateWithLifecycle()
+    val canRedoTerraform by vm.canRedoTerraform.collectAsStateWithLifecycle()
+    val redoTerraformCount by vm.redoTerraformCount.collectAsStateWithLifecycle()
+    val followingCharId by vm.followingCharacterId.collectAsStateWithLifecycle()
     val a11yPrefs = LocalAccessibilityPrefs.current
     val context = LocalContext.current
     val reducedMotion = a11yPrefs.reducedMotion
@@ -222,6 +240,15 @@ fun IslandScreen(
     val outdoorBedIds = remember(objects) {
         objects.filter { !it.isBuilding && isBedItem(it.name, it.assetId) }.map { it.id }.toSet()
     }
+    val sortedStaticObjects = remember(objects) {
+        objects.filter { it.category != AssetCategory.PET.name }.sortedBy { it.tileY + it.spanY }
+    }
+    val petObjects = remember(objects) {
+        objects.filter { it.category == AssetCategory.PET.name }
+    }
+    val objectsById = remember(objects) {
+        objects.associateBy { it.id }
+    }
     var inspectedChar by remember { mutableStateOf<CharacterEntity?>(null) }
     var inspectedBed by remember { mutableStateOf<PlacedObjectEntity?>(null) }
     var lastSpokenLine by remember { mutableStateOf<String?>(null) }
@@ -231,6 +258,11 @@ fun IslandScreen(
     var showPhotoAlbum by remember { mutableStateOf(false) }
     var showDailyTasks by remember { mutableStateOf(false) }
     var showMusicVolumeBar by remember { mutableStateOf(false) }
+    var showCookingDialog by remember { mutableStateOf(false) }
+    var showBulletinBoard by remember { mutableStateOf(false) }
+    var showIslandSlots by remember { mutableStateOf(false) }
+    var fishingTile by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var gardenTargetTile by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var postcardCaption by remember { mutableStateOf("") }
     var postcardBytes by remember { mutableStateOf<ByteArray?>(null) }
 
@@ -298,6 +330,23 @@ fun IslandScreen(
     val tilePx = with(density) { tileSizeDp.dp.toPx() }
     val mapW = settings.islandWidth
     val mapH = settings.islandHeight
+    val pondRippleTiles = remember(tiles, mapW, mapH, tileMap) {
+        tiles.filter {
+            it.tileType == TileType.WATER.name &&
+                !CozyActivitiesEngine.isOceanTile(it.x, it.y, mapW, mapH, tileMap)
+        }.take(3).map { it.x to it.y }
+    }
+
+    // Gently follow the selected favorite villager when Tap-to-Follow camera mode is active
+    val followedPos = followingCharId?.let { charPositions[it] }
+    LaunchedEffect(followingCharId, followedPos?.x, followedPos?.y, tilePx, isEditingMode) {
+        if (!isEditingMode && followingCharId != null && followedPos != null) {
+            val targetX = ((followedPos.x * tilePx) - 240f).roundToInt().coerceIn(0, hScroll.maxValue)
+            val targetY = ((followedPos.y * tilePx) - 260f).roundToInt().coerceIn(0, vScroll.maxValue)
+            hScroll.animateScrollTo(targetX)
+            vScroll.animateScrollTo(targetY)
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         // Top HUD Header
@@ -447,6 +496,34 @@ fun IslandScreen(
                         leadingIcon = { Icon(Icons.Rounded.TaskAlt, null, Modifier.size(16.dp)) },
                         modifier = Modifier.testTag("island_daily_tasks_btn")
                     )
+                    FilterChip(
+                        selected = false,
+                        onClick = { showCookingDialog = true },
+                        label = { Text("Cook (${islandExtras.pantry.values.sum()})") },
+                        leadingIcon = { Icon(Icons.Rounded.Kitchen, null, Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("cozy_activities_btn")
+                    )
+                    FilterChip(
+                        selected = fishingTile != null,
+                        onClick = {
+                            val spot = CozyActivitiesEngine.findBestFishingSpot(mapW, mapH, tiles, tileMap)
+                            if (spot != null) {
+                                fishingTile = spot
+                            } else {
+                                vm.emitToast("Carve a river, pond, or shoreline to go fishing!")
+                            }
+                        },
+                        label = { Text("Fish") },
+                        leadingIcon = { Icon(Icons.Rounded.Phishing, null, Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("island_quick_fish_btn")
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = { showBulletinBoard = true },
+                        label = { Text("Board") },
+                        leadingIcon = { Icon(Icons.Rounded.EventNote, null, Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("bulletin_board_btn")
+                    )
                     IconButton(
                         onClick = { showMusicVolumeBar = !showMusicVolumeBar },
                         modifier = Modifier.testTag("island_music_volume_btn")
@@ -503,14 +580,40 @@ fun IslandScreen(
             }
         }
 
+        // Floating indicator when tracking a villager
+        AnimatedVisibility(visible = followingCharId != null && !isEditingMode) {
+            val fName = characters.firstOrNull { it.id == followingCharId }?.name ?: "Villager"
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.GpsFixed, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text("Following $fName", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
+                    TextButton(
+                        onClick = { vm.followCharacter(null) },
+                        modifier = Modifier.testTag("stop_follow_btn")
+                    ) {
+                        Text("Stop")
+                    }
+                }
+            }
+        }
+
         // Scrollable Interactive Pixel Island Canvas
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .background(IslandPalette.DeepWater)
-                .horizontalScroll(hScroll)
-                .verticalScroll(vScroll)
+                .horizontalScroll(hScroll, enabled = toolMode != IslandToolMode.TERRAIN)
+                .verticalScroll(vScroll, enabled = toolMode != IslandToolMode.TERRAIN)
                 .padding(16.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -520,7 +623,32 @@ fun IslandScreen(
             Box(
                 modifier = Modifier
                     .size(width = canvasWidthDp, height = canvasHeightDp)
-                    .pointerInput(toolMode, selectedTerraformBrush, terraformBrushSize, selectedAssetId, movingObjectId, tilePx, mapW, mapH, objects, characters, charPositions, sleepingMap, outdoorBedIds, petPositions, beachShells, islandExtras.toggledOffLampIds) {
+                    .pointerInput(toolMode, selectedTerraformBrush, terraformBrushSize, tilePx, mapW, mapH) {
+                        if (toolMode == IslandToolMode.TERRAIN) {
+                            var lastPainted = -1 to -1
+                            detectDragGestures(
+                                onDragStart = { startOffset ->
+                                    val tx = floor(startOffset.x / tilePx).toInt().coerceIn(0, mapW - 1)
+                                    val ty = floor(startOffset.y / tilePx).toInt().coerceIn(0, mapH - 1)
+                                    lastPainted = tx to ty
+                                    vm.beginTerraformStroke(selectedTerraformBrush.label.lowercase())
+                                    vm.applyTerraformBrush(tx, ty, selectedTerraformBrush, terraformBrushSize, recordUndo = false)
+                                },
+                                onDragEnd = { vm.endTerraformStroke() },
+                                onDragCancel = { vm.endTerraformStroke() },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val tx = floor(change.position.x / tilePx).toInt().coerceIn(0, mapW - 1)
+                                    val ty = floor(change.position.y / tilePx).toInt().coerceIn(0, mapH - 1)
+                                    if (tx to ty != lastPainted) {
+                                        lastPainted = tx to ty
+                                        vm.applyTerraformBrush(tx, ty, selectedTerraformBrush, terraformBrushSize, recordUndo = false)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    .pointerInput(toolMode, selectedTerraformBrush, terraformBrushSize, selectedAssetId, movingObjectId, tilePx, mapW, mapH, objects, characters, charPositions, sleepingMap, outdoorBedIds, petPositions, beachShells, islandExtras.toggledOffLampIds, islandExtras.gardenPlots) {
                         detectTapGestures { offset ->
                             val tx = floor(offset.x / tilePx).toInt().coerceIn(0, mapW - 1)
                             val ty = floor(offset.y / tilePx).toInt().coerceIn(0, mapH - 1)
@@ -528,6 +656,14 @@ fun IslandScreen(
                             when (toolMode) {
                                 IslandToolMode.TERRAIN -> {
                                     vm.applyTerraformBrush(tx, ty, selectedTerraformBrush, terraformBrushSize)
+                                }
+                                IslandToolMode.GARDEN -> {
+                                    val tileType = tileMap[tx to ty]?.tileType?.let { runCatching { TileType.valueOf(it) }.getOrNull() }
+                                    if (tileType == TileType.WATER || tileType == TileType.DEEP_WATER) {
+                                        vm.emitToast("Tap grass, dirt, or sand to plant a garden plot!")
+                                    } else {
+                                        gardenTargetTile = tx to ty
+                                    }
                                 }
                                 IslandToolMode.PLACE_ASSET -> {
                                     val asset = assetMap[selectedAssetId]
@@ -651,8 +787,20 @@ fun IslandScreen(
                                         inspectedBuilding = hitBld
                                         return@detectTapGestures
                                     }
-                                    // 8. Friendly fallback hint
-                                    vm.emitToast("Tap an islander, shell, bed, lamp, pet, or cottage!")
+                                    // 8. Check garden plots (tap to water or harvest!)
+                                    val hitPlot = islandExtras.gardenPlots.firstOrNull { it.tileX == tx && it.tileY == ty }
+                                    if (hitPlot != null) {
+                                        gardenTargetTile = tx to ty
+                                        return@detectTapGestures
+                                    }
+                                    // 9. Check water tiles (tap to go fishing!)
+                                    val tappedType = tileMap[tx to ty]?.tileType
+                                    if (tappedType == TileType.WATER.name || tappedType == TileType.DEEP_WATER.name) {
+                                        fishingTile = tx to ty
+                                        return@detectTapGestures
+                                    }
+                                    // 10. Friendly fallback hint
+                                    vm.emitToast("Tap water to fish, or Build → Garden to plant flowers & crops!")
                                 }
                             }
                         }
@@ -806,6 +954,23 @@ fun IslandScreen(
                         }
                     }
 
+                    // 1a. Subtle animated ripple rings on interior river/pond tiles to hint at fishing spots
+                    if (!isEditingMode && pondRippleTiles.isNotEmpty()) {
+                        pondRippleTiles.forEachIndexed { idx, (rx, ry) ->
+                            val cx = (rx + 0.5f) * tilePx
+                            val cy = (ry + 0.5f) * tilePx
+                            val cycle = if (reducedMotion) 0.45f else ((weatherPhase * 0.45f + idx * 0.37f) % 1f)
+                            val rOuter = tilePx * (0.14f + cycle * 0.28f)
+                            val alpha = if (reducedMotion) 0.32f else (1f - cycle) * 0.55f
+                            drawCircle(
+                                color = Color.White.copy(alpha = alpha),
+                                radius = rOuter,
+                                center = Offset(cx, cy),
+                                style = Stroke(width = 1.6f)
+                            )
+                        }
+                    }
+
                     // 1b. Collectible shiny beach shells on sand tiles
                     beachShells.forEach { shell ->
                         val cx = (shell.tileX + 0.5f) * tilePx
@@ -830,13 +995,52 @@ fun IslandScreen(
                         }
                     }
 
+                    // 1c. Cozy garden soil patches
+                    val nowForPlots = System.currentTimeMillis()
+                    islandExtras.gardenPlots.forEach { plot ->
+                        val gx = plot.tileX * tilePx
+                        val gy = plot.tileY * tilePx
+                        val stage = CozyActivitiesEngine.computeCropStage(plot, nowForPlots)
+                        drawRoundRect(
+                            color = if (plot.watered) Color(0xFF5D4037) else Color(0xFF8D6E63),
+                            topLeft = Offset(gx + tilePx * 0.08f, gy + tilePx * 0.14f),
+                            size = Size(tilePx * 0.84f, tilePx * 0.72f),
+                            cornerRadius = CornerRadius(6f, 6f)
+                        )
+                        // Tiny soil furrow stripes
+                        drawRect(
+                            color = Color(0xFF4E342E).copy(alpha = 0.5f),
+                            topLeft = Offset(gx + tilePx * 0.16f, gy + tilePx * 0.34f),
+                            size = Size(tilePx * 0.68f, 2f)
+                        )
+                        drawRect(
+                            color = Color(0xFF4E342E).copy(alpha = 0.5f),
+                            topLeft = Offset(gx + tilePx * 0.16f, gy + tilePx * 0.58f),
+                            size = Size(tilePx * 0.68f, 2f)
+                        )
+                        // Sprout / bud / ripe indicator dot
+                        val sproutColor = when {
+                            stage == 2 -> SunlitGold
+                            stage == 1 -> Color(0xFF81C784)
+                            else -> Color(0xFFA5D6A7)
+                        }
+                        drawCircle(
+                            color = sproutColor,
+                            radius = tilePx * (if (stage == 2) 0.2f else if (stage == 1) 0.14f else 0.09f),
+                            center = Offset(gx + tilePx * 0.5f, gy + tilePx * 0.45f)
+                        )
+                    }
+
                     // 2. Placed objects sorted by bottom edge (painter's order); pets drawn dynamically below
-                    val sortedObjects = objects.sortedBy { it.tileY + it.spanY }
-                    sortedObjects.forEach { obj ->
-                        if (obj.category == AssetCategory.PET.name) return@forEach
+                    sortedStaticObjects.forEach { obj ->
                         val asset = assetMap[obj.assetId] ?: return@forEach
-                        val composited = PixelBitmapUtils.compositeLayers(asset.width, asset.height, asset.layers)
-                        val bmp = PixelBitmapUtils.getOrRenderBitmap("${asset.id}_${asset.updatedAt}", asset.width, asset.height, composited)
+                        val bmp = PixelBitmapUtils.getOrRenderLazyBitmap(
+                            cacheKey = "${asset.id}_${asset.updatedAt}",
+                            width = asset.width,
+                            height = asset.height
+                        ) {
+                            PixelBitmapUtils.compositeLayers(asset.width, asset.height, asset.layers)
+                        }
                         val destX = (obj.tileX * tilePx).roundToInt()
                         val destY = (obj.tileY * tilePx).roundToInt()
                         val destW = (obj.spanX * tilePx).roundToInt()
@@ -858,10 +1062,15 @@ fun IslandScreen(
                     }
 
                     // 2b. Wandering & napping pets (hidden while editing so the island stays clear)
-                    if (!isEditingMode) objects.filter { it.category == AssetCategory.PET.name }.forEach { pet ->
+                    if (!isEditingMode) petObjects.forEach { pet ->
                         val asset = assetMap[pet.assetId] ?: return@forEach
-                        val composited = PixelBitmapUtils.compositeLayers(asset.width, asset.height, asset.layers)
-                        val rawBmp = PixelBitmapUtils.getOrRenderBitmap("${asset.id}_${asset.updatedAt}", asset.width, asset.height, composited)
+                        val rawBmp = PixelBitmapUtils.getOrRenderLazyBitmap(
+                            cacheKey = "${asset.id}_${asset.updatedAt}",
+                            width = asset.width,
+                            height = asset.height
+                        ) {
+                            PixelBitmapUtils.compositeLayers(asset.width, asset.height, asset.layers)
+                        }
                         val wp = petPositions[pet.id]
                         val px = ((wp?.x ?: pet.tileX.toFloat()) * tilePx).roundToInt()
                         val py = ((wp?.y ?: pet.tileY.toFloat()) * tilePx).roundToInt()
@@ -893,6 +1102,7 @@ fun IslandScreen(
                     }
 
                     // 3. Autonomous characters (hidden completely in editing mode so everything pauses cleanly!)
+                    val nowDrawMs = nowForPlots
                     if (!isEditingMode) characters.forEach { ch ->
                         val sleepBedId = sleepingMap[ch.id]
                         val isSleeping = sleepBedId != null
@@ -900,10 +1110,10 @@ fun IslandScreen(
                         val state = charPositions[ch.id]
                         val isInsideBuilding = state?.insideBuildingId != null && (!isSleeping || isSleepingIndoors)
                         if (isSleepingIndoors || isInsideBuilding) return@forEach
-                        val outdoorBed = if (isSleeping) objects.firstOrNull { it.id == sleepBedId } else null
+                        val outdoorBed = if (isSleeping) objectsById[sleepBedId] else null
                         val px = ((outdoorBed?.tileX?.toFloat() ?: state?.x ?: 7f) * tilePx).roundToInt()
                         val py = ((outdoorBed?.tileY?.toFloat() ?: state?.y ?: 5f) * tilePx).roundToInt()
-                        val isTalking = !isSleeping && state != null && !state.bubbleText.isNullOrBlank() && state.bubbleUntilMs > System.currentTimeMillis()
+                        val isTalking = !isSleeping && state != null && !state.bubbleText.isNullOrBlank() && state.bubbleUntilMs > nowDrawMs
                         val isMoving = !isSleeping && state != null && hypot(state.targetX - state.x, state.targetY - state.y) > 0.12f
                         val sleepAnim = if (isSleeping) {
                             animations.firstOrNull { it.category == AnimationCategory.SLEEPING && it.assignedTargetId == ch.id }
@@ -914,24 +1124,35 @@ fun IslandScreen(
                             isMoving -> ch.walkAnimId?.let { animMap[it] } ?: ch.idleAnimId?.let { animMap[it] }
                             else -> ch.idleAnimId?.let { animMap[it] }
                         }
-                        val overlays = listOfNotNull(
+                        val extraOvIds = islandExtras.extraAccessories[ch.id].orEmpty()
+                        val extraKey = extraOvIds.joinToString("_")
+                        val overlayKey = "${ch.hairAssetId}_${ch.outfitAssetId}_${ch.accessoryAssetId}_$extraKey"
+
+                        fun buildOverlays(): List<Triple<Int, Int, IntArray>> = (listOfNotNull(
                             ch.hairAssetId?.let { assetMap[it] },
                             ch.outfitAssetId?.let { assetMap[it] },
                             ch.accessoryAssetId?.let { assetMap[it] }
-                        ).map { ov -> Triple(ov.width, ov.height, PixelBitmapUtils.compositeLayers(ov.width, ov.height, ov.layers)) }
+                        ) + extraOvIds.mapNotNull { assetMap[it] })
+                            .map { ov -> Triple(ov.width, ov.height, PixelBitmapUtils.compositeLayers(ov.width, ov.height, ov.layers)) }
 
                         val rawBmp = if (chosenAnim != null && chosenAnim.frames.isNotEmpty()) {
                             val idx = if (reducedMotion) 0 else (waveTick % chosenAnim.frames.size)
                             val frame = chosenAnim.frames[idx]
-                            val comp = if (overlays.isEmpty()) frame.pixels else PixelBitmapUtils.compositeOverlays(chosenAnim.width, chosenAnim.height, frame.pixels, overlays)
-                            val key = "isl_${ch.id}_${chosenAnim.id}_${chosenAnim.updatedAt}_${idx}_${overlays.size}_${ch.hairAssetId}_${ch.outfitAssetId}_${ch.accessoryAssetId}"
-                            PixelBitmapUtils.getOrRenderBitmap(key, chosenAnim.width, chosenAnim.height, comp)
+                            val key = "isl_${ch.id}_${chosenAnim.id}_${chosenAnim.updatedAt}_${idx}_$overlayKey"
+                            PixelBitmapUtils.getOrRenderLazyBitmap(key, chosenAnim.width, chosenAnim.height) {
+                                val overlays = buildOverlays()
+                                if (overlays.isEmpty()) frame.pixels
+                                else PixelBitmapUtils.compositeOverlays(chosenAnim.width, chosenAnim.height, frame.pixels, overlays)
+                            }
                         } else {
                             assetMap[ch.spriteAssetId]?.let { base ->
-                                val basePx = PixelBitmapUtils.compositeLayers(base.width, base.height, base.layers)
-                                val comp = if (overlays.isEmpty()) basePx else PixelBitmapUtils.compositeOverlays(base.width, base.height, basePx, overlays)
-                                val key = "isl_${ch.id}_${base.id}_${base.updatedAt}_${ch.hairAssetId}_${ch.outfitAssetId}_${ch.accessoryAssetId}"
-                                PixelBitmapUtils.getOrRenderBitmap(key, base.width, base.height, comp)
+                                val key = "isl_${ch.id}_${base.id}_${base.updatedAt}_$overlayKey"
+                                PixelBitmapUtils.getOrRenderLazyBitmap(key, base.width, base.height) {
+                                    val basePx = PixelBitmapUtils.compositeLayers(base.width, base.height, base.layers)
+                                    val overlays = buildOverlays()
+                                    if (overlays.isEmpty()) basePx
+                                    else PixelBitmapUtils.compositeOverlays(base.width, base.height, basePx, overlays)
+                                }
                             }
                         }
 
@@ -960,7 +1181,7 @@ fun IslandScreen(
                             } else {
                                 val flipLeft = !isSleeping && state?.facingLeft == true
                                 val bmp = if (flipLeft) {
-                                    val fKey = "islf_${ch.id}_${chosenAnim?.id ?: ch.spriteAssetId}_${waveTick % 4}_${ch.hairAssetId}_${ch.outfitAssetId}_${ch.accessoryAssetId}"
+                                    val fKey = "islf_${ch.id}_${chosenAnim?.id ?: ch.spriteAssetId}_${waveTick % 4}_$overlayKey"
                                     PixelBitmapUtils.getOrRenderFlippedBitmap(fKey, rawBmp)
                                 } else rawBmp
                                 // Soft ground shadow
@@ -1184,18 +1405,28 @@ fun IslandScreen(
                             }
                         }
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             OutlinedButton(
                                 onClick = { vm.undoTerraform() },
                                 enabled = canUndoTerraform,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                 modifier = Modifier.testTag("terraform_undo_btn")
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo terraform", modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (undoTerraformCount > 0) "Undo ($undoTerraformCount)" else "Undo")
+                                Spacer(Modifier.width(2.dp))
+                                Text(if (undoTerraformCount > 0) "Undo ($undoTerraformCount)" else "Undo", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { vm.redoTerraform() },
+                                enabled = canRedoTerraform,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.testTag("terraform_redo_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Redo terraform", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(2.dp))
+                                Text(if (redoTerraformCount > 0) "Redo ($redoTerraformCount)" else "Redo", maxLines = 1)
                             }
                             IconButton(
                                 onClick = { movingObjectId = null; toolMode = IslandToolMode.INSPECT },
@@ -1229,6 +1460,20 @@ fun IslandScreen(
                             onClick = { movingObjectId = null; toolMode = IslandToolMode.TERRAIN },
                             label = { Text("Land") },
                             leadingIcon = { Icon(Icons.Rounded.Layers, null, Modifier.size(16.dp)) }
+                        )
+                        FilterChip(
+                            selected = toolMode == IslandToolMode.GARDEN,
+                            onClick = { movingObjectId = null; toolMode = IslandToolMode.GARDEN },
+                            label = { Text("Garden") },
+                            leadingIcon = { Icon(Icons.Rounded.LocalFlorist, null, Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("island_build_garden")
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = { showIslandSlots = true },
+                            label = { Text("Slots") },
+                            leadingIcon = { Icon(Icons.Rounded.Bookmark, null, Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("island_slots_btn")
                         )
                         FilterChip(
                             selected = toolMode == IslandToolMode.ERASE,
@@ -1374,6 +1619,13 @@ fun IslandScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        IslandToolMode.GARDEN -> {
+                            Text(
+                                "Tap any grass, sand, or dirt tile to plant flowers, berries, or veggies! Water plots to grow 2× faster.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         IslandToolMode.ERASE -> {
                             Text(
                                 "Tap any placed tree, decoration, pet, or building on the island to remove it.",
@@ -1417,6 +1669,7 @@ fun IslandScreen(
                             hairOverlay = ch.hairAssetId?.let { assetMap[it] },
                             outfitOverlay = ch.outfitAssetId?.let { assetMap[it] },
                             accessoryOverlay = ch.accessoryAssetId?.let { assetMap[it] },
+                            extraOverlays = islandExtras.extraAccessories[ch.id].orEmpty().mapNotNull { assetMap[it] },
                             contentDescription = "${ch.name} avatar",
                             modifier = Modifier
                                 .size(68.dp)
@@ -1425,8 +1678,9 @@ fun IslandScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(ch.name, style = MaterialTheme.typography.headlineSmall)
+                        val jobEnum = VillagerJob.fromName(islandExtras.villagerJobs[ch.id])
                         Text(
-                            "${ch.pronouns} • ${trait.emoji} ${trait.label}",
+                            "${ch.pronouns} • ${trait.emoji} ${trait.label}" + if (jobEnum != VillagerJob.NONE) " • ${jobEnum.emoji} ${jobEnum.label}" else "",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -1500,6 +1754,18 @@ fun IslandScreen(
                         Icon(Icons.Rounded.CardGiftcard, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Gift")
+                    }
+                    val isFollowing = followingCharId == ch.id
+                    OutlinedButton(
+                        onClick = {
+                            vm.followCharacter(if (isFollowing) null else ch.id)
+                            inspectedChar = null
+                        },
+                        modifier = Modifier.testTag("char_sheet_follow_btn")
+                    ) {
+                        Icon(Icons.Rounded.GpsFixed, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isFollowing) "Stop" else "Follow")
                     }
                 }
                 AnimatedVisibility(visible = showGiftPicker) {
@@ -2076,5 +2342,79 @@ fun IslandScreen(
                 }
             }
         }
+    }
+
+    // Fishing Mini-Game Dialog
+    fishingTile?.let { (fx, fy) ->
+        val isOcean = remember(fx, fy, mapW, mapH, tileMap) {
+            CozyActivitiesEngine.isOceanTile(fx, fy, mapW, mapH, tileMap)
+        }
+        FishingMiniGameDialog(
+            isOcean = isOcean,
+            lightingPhase = activeLightingPhase,
+            bestSizes = islandExtras.fishBestSizes,
+            onCastSfx = { vm.sound.playSplash() },
+            onBiteSfx = { vm.sound.playBiteAlert() },
+            onCatch = { isPerfect ->
+                vm.catchFishAt(
+                    fx,
+                    fy,
+                    isPerfect = isPerfect,
+                    isEvening = activeLightingPhase == DayLightingMode.EVENING
+                )
+            },
+            onDismiss = { fishingTile = null }
+        )
+    }
+
+    // Garden Plot Planting / Watering / Harvesting Dialog
+    gardenTargetTile?.let { (gx, gy) ->
+        val existingPlot = islandExtras.gardenPlots.firstOrNull { it.tileX == gx && it.tileY == gy }
+        GardenPlotDialog(
+            tileX = gx,
+            tileY = gy,
+            existingPlot = existingPlot,
+            onPlant = { crop -> vm.plantCrop(gx, gy, crop) },
+            onWater = { id -> vm.waterGardenPlot(id) },
+            onHarvest = { id -> vm.harvestGardenPlot(id) },
+            onRemove = { id -> vm.removeGardenPlot(id) },
+            onDismiss = { gardenTargetTile = null }
+        )
+    }
+
+    // Cozy Kitchen, Recipes & Pantry Dialog
+    if (showCookingDialog) {
+        CookingCraftingDialog(
+            pantry = islandExtras.pantry,
+            characters = characters,
+            onCraft = { recipe -> vm.craftCozyRecipe(recipe) },
+            onGiftToCharacter = { charId, itemKey -> vm.giftPantryItemToCharacter(charId, itemKey) },
+            onDismiss = { showCookingDialog = false }
+        )
+    }
+
+    // Island Bulletin Board (Birthdays & Seasonal Events)
+    if (showBulletinBoard) {
+        BulletinBoardDialog(
+            characters = characters,
+            birthdays = islandExtras.villagerBirthdays,
+            seasonLabel = activeSeason.label,
+            weatherLabel = activeWeather.label,
+            onDismiss = { showBulletinBoard = false }
+        )
+    }
+
+    // Saved Island Slots Switcher
+    if (showIslandSlots) {
+        IslandSlotsDialog(
+            activeSlotIndex = islandExtras.activeSlotIndex,
+            summaries = islandExtras.islandSlotsMeta,
+            currentWidth = mapW,
+            currentHeight = mapH,
+            onSaveSlot = { idx, name -> vm.saveIslandToSlot(idx, name) },
+            onLoadSlot = { idx -> vm.loadIslandFromSlot(idx) },
+            onRenameSlot = { idx, name -> vm.renameIslandSlot(idx, name) },
+            onDismiss = { showIslandSlots = false }
+        )
     }
 }

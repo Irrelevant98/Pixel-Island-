@@ -70,6 +70,7 @@ import com.example.data.model.AssetCategory
 import com.example.data.model.IslandFestivals
 import com.example.data.model.PersonalityTrait
 import com.example.data.model.RelationshipStatus
+import com.example.data.model.VillagerJob
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -147,12 +148,19 @@ fun CharactersScreen(
             assets = assets,
             animations = animations,
             buildings = buildings,
+            initialJob = editingCharacter?.let { VillagerJob.fromName(islandExtras.villagerJobs[it.id]) } ?: VillagerJob.NONE,
+            initialExtraAccessories = editingCharacter?.let { islandExtras.extraAccessories[it.id].orEmpty() } ?: emptyList(),
+            onToggleExtraAccessory = { charId, assetId -> vm.toggleLayeredAccessory(charId, assetId) },
             onBack = {
                 editingCharacter = null
                 isCreatingNew = false
             },
-            onSave = { saved ->
+            onSave = { saved, chosenJob ->
                 vm.saveCharacter(saved)
+                vm.setVillagerJob(saved.id, chosenJob)
+                if (saved.birthdayMonth in 1..12 && saved.birthdayDay in 1..31) {
+                    vm.setVillagerBirthday(saved.id, saved.birthdayMonth, saved.birthdayDay.coerceAtMost(28))
+                }
                 editingCharacter = null
                 isCreatingNew = false
             },
@@ -233,13 +241,20 @@ fun CharactersScreen(
                                         hairOverlay = ch.hairAssetId?.let { assetMap[it] },
                                         outfitOverlay = ch.outfitAssetId?.let { assetMap[it] },
                                         accessoryOverlay = ch.accessoryAssetId?.let { assetMap[it] },
+                                        extraOverlays = islandExtras.extraAccessories[ch.id].orEmpty().mapNotNull { assetMap[it] },
                                         contentDescription = "${ch.name} avatar",
                                         modifier = Modifier.size(62.dp).padding(4.dp)
                                     )
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
+                                    val chJob = VillagerJob.fromName(islandExtras.villagerJobs[ch.id])
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(ch.name, style = MaterialTheme.typography.titleMedium)
+                                        if (chJob != VillagerJob.NONE) {
+                                            Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                                                Text("${chJob.emoji} ${chJob.label}", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                            }
+                                        }
                                         if (ch.isChild) {
                                             Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.tertiaryContainer) {
                                                 Text("Child", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
@@ -630,8 +645,11 @@ private fun CharacterEditorSubScreen(
     assets: List<com.example.data.model.PixelAsset>,
     animations: List<com.example.data.model.AnimationProject>,
     buildings: List<com.example.data.local.PlacedObjectEntity>,
+    initialJob: VillagerJob,
+    initialExtraAccessories: List<String>,
+    onToggleExtraAccessory: (String, String) -> Unit,
     onBack: () -> Unit,
-    onSave: (CharacterEntity) -> Unit,
+    onSave: (CharacterEntity, VillagerJob) -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -664,6 +682,8 @@ private fun CharacterEditorSubScreen(
     var favoriteBuildingId by remember { mutableStateOf(initial?.favoriteBuildingId) }
     var birthdayMonth by remember { mutableIntStateOf(initial?.birthdayMonth ?: 0) }
     var birthdayDay by remember { mutableIntStateOf(initial?.birthdayDay ?: 0) }
+    var villagerJob by remember { mutableStateOf(initialJob) }
+    var extraAccIds by remember { mutableStateOf(initialExtraAccessories) }
 
     Column(modifier = modifier.fillMaxSize()) {
         Surface(
@@ -714,7 +734,8 @@ private fun CharacterEditorSubScreen(
                             favoriteBuildingId = favoriteBuildingId,
                             birthdayMonth = birthdayMonth,
                             birthdayDay = if (birthdayMonth == 0) 0 else birthdayDay.coerceIn(1, 31)
-                        )
+                        ),
+                        villagerJob
                     )
                 }) { Text("Save") }
             }
@@ -744,6 +765,7 @@ private fun CharacterEditorSubScreen(
                             hairOverlay = hairAssetId?.let { assetMap[it] },
                             outfitOverlay = outfitAssetId?.let { assetMap[it] },
                             accessoryOverlay = accessoryAssetId?.let { assetMap[it] },
+                            extraOverlays = extraAccIds.mapNotNull { assetMap[it] },
                             contentDescription = "Live layered preview",
                             showCheckerboard = true,
                             modifier = Modifier.size(74.dp).padding(4.dp)
@@ -751,7 +773,11 @@ private fun CharacterEditorSubScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(name.ifBlank { "New Islander" }, style = MaterialTheme.typography.titleMedium)
-                        Text("Live layered preview (sprite + hair + outfit + accessory)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "Live layered preview (sprite + hair + outfit + ${1 + extraAccIds.size} accessory layers)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -884,6 +910,47 @@ private fun CharacterEditorSubScreen(
                             }
                         }
                     }
+                }
+            }
+
+            // Multi-layer Extra Accessories & Outfits (stack up to 4 on top!)
+            val layerableChoices = remember(clothChoices, accessoryChoices) {
+                (accessoryChoices + clothChoices).distinctBy { it.id }
+            }
+            if (layerableChoices.isNotEmpty() && initial != null) {
+                Text("Extra Layered Accessories & Outfits (stack up to 4)", style = MaterialTheme.typography.titleSmall)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(layerableChoices, key = { "xlay_${it.id}" }) { a ->
+                        val active = a.id in extraAccIds
+                        Surface(
+                            onClick = {
+                                onToggleExtraAccessory(initial.id, a.id)
+                                extraAccIds = if (active) extraAccIds - a.id else (extraAccIds + a.id).takeLast(4)
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(if (active) 2.5.dp else 1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.testTag("extra_layer_${a.id}")
+                        ) {
+                            Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                PixelSpriteImage(a, a.name, Modifier.size(40.dp), showCheckerboard = true)
+                                Text(a.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Villager Job Selector
+            Text("Island Job", style = MaterialTheme.typography.titleSmall)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(VillagerJob.entries, key = { "job_${it.name}" }) { job ->
+                    FilterChip(
+                        selected = villagerJob == job,
+                        onClick = { villagerJob = job },
+                        label = { Text("${job.emoji} ${job.label}") },
+                        modifier = Modifier.testTag("job_chip_${job.name}")
+                    )
                 }
             }
 

@@ -740,5 +740,111 @@ class PixelIslandCoreTest {
         assertEquals("Large", com.example.data.model.IslandSizePreset.LARGE.label)
         assertEquals("28×21", com.example.data.model.IslandSizePreset.LARGE.sizeLabel)
     }
+
+    @Test
+    fun gardenCropGrowsTwiceAsFastWhenWatered() {
+        val dry = com.example.data.model.GardenPlot(
+            id = "p1", tileX = 4, tileY = 4,
+            cropTypeName = com.example.data.model.CropType.WILDFLOWER.name,
+            plantedAtMs = 0L, watered = false
+        )
+        val wet = dry.copy(watered = true)
+        val halfTime = com.example.data.model.CropType.WILDFLOWER.growthMs / 2L
+        assertEquals(0.5f, com.example.simulation.CozyActivitiesEngine.computeCropProgress(dry, halfTime), 0.01f)
+        assertEquals(1.0f, com.example.simulation.CozyActivitiesEngine.computeCropProgress(wet, halfTime), 0.01f)
+        assertEquals(2, com.example.simulation.CozyActivitiesEngine.computeCropStage(wet, halfTime))
+    }
+
+    @Test
+    fun cozyRecipeCraftingConsumesSpecificAndAnyFishIngredients() {
+        val startPantry = mapOf("crop_berry" to 1, "crop_wildflower" to 1, "fish_sunfish" to 1)
+        assertTrue(com.example.simulation.CozyActivitiesEngine.canCraft(com.example.data.model.CozyRecipe.BERRY_TART, startPantry))
+        val afterTart = com.example.simulation.CozyActivitiesEngine.craftRecipe(com.example.data.model.CozyRecipe.BERRY_TART, startPantry)
+        assertTrue(afterTart != null)
+        assertEquals(1, afterTart!!["dish_berry_tart"])
+        assertEquals(null, afterTart["crop_berry"])
+
+        val afterFish = com.example.simulation.CozyActivitiesEngine.craftRecipe(com.example.data.model.CozyRecipe.GRILLED_FISH, afterTart)
+        assertTrue(afterFish != null)
+        assertEquals(1, afterFish!!["dish_grilled_fish"])
+        assertEquals(0, com.example.simulation.CozyActivitiesEngine.totalFishCount(afterFish))
+    }
+
+    @Test
+    fun bulletinBoardPrioritizesTodayEventsAndFishingDetectsOceanVsPond() {
+        val ch = com.example.data.local.CharacterEntity(
+            id = "c_today",
+            name = "Momo",
+            pronouns = "they/them",
+            personality = "COZY",
+            personalityDescription = "Warm baker",
+            hobbies = "Baking",
+            likes = "Tea",
+            dislikes = "Rain",
+            dialogueStyle = "Warm",
+            customLines = "",
+            spriteAssetId = "s",
+            portraitAssetId = "p"
+        )
+        val cal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.MONTH, 5) // June (0-indexed)
+            set(java.util.Calendar.DAY_OF_MONTH, 15)
+        }
+        val items = com.example.simulation.CozyActivitiesEngine.buildBulletinEvents(
+            characters = listOf(ch),
+            birthdays = mapOf("c_today" to "6-15"),
+            calendar = cal
+        )
+        assertEquals(0, items.first().daysAway)
+        assertTrue(items.first().isBirthday)
+
+        val tileMap = mapOf(
+            (0 to 5) to com.example.data.local.IslandTileEntity("0_5", 0, 5, com.example.data.model.TileType.WATER.name),
+            (5 to 5) to com.example.data.local.IslandTileEntity("5_5", 5, 5, com.example.data.model.TileType.WATER.name)
+        )
+        assertTrue(com.example.simulation.CozyActivitiesEngine.isOceanTile(0, 5, 12, 10, tileMap))
+        assertTrue(!com.example.simulation.CozyActivitiesEngine.isOceanTile(5, 5, 12, 10, tileMap))
+    }
+
+    @Test
+    fun fishingLengthStaysInBoundsAndPerfectCatchSkewsLarger() {
+        val species = com.example.data.model.FishSpecies.LOTUS_CARP
+        val minPerfect = species.minCm + 0.55f * (species.maxCm - species.minCm) - 0.1f
+        repeat(40) { idx ->
+            val rng = kotlin.random.Random(idx + 100)
+            val normal = com.example.simulation.CozyActivitiesEngine.computeFishLengthCm(species, isPerfect = false, random = rng)
+            assertTrue("Normal catch $normal below min", normal >= species.minCm - 0.05f)
+            assertTrue("Normal catch $normal above max", normal <= species.maxCm + 0.05f)
+
+            val perfect = com.example.simulation.CozyActivitiesEngine.computeFishLengthCm(species, isPerfect = true, random = rng)
+            assertTrue("Perfect catch $perfect below skew floor $minPerfect", perfect >= minPerfect)
+            assertTrue("Perfect catch $perfect above max", perfect <= species.maxCm + 0.05f)
+        }
+    }
+
+    @Test
+    fun findBestFishingSpotPrefersInteriorPondOverOceanEdge() {
+        val tiles = listOf(
+            com.example.data.local.IslandTileEntity("0_5", 0, 5, com.example.data.model.TileType.WATER.name),
+            com.example.data.local.IslandTileEntity("5_5", 5, 5, com.example.data.model.TileType.WATER.name),
+            com.example.data.local.IslandTileEntity("4_5", 4, 5, com.example.data.model.TileType.GRASS.name)
+        )
+        val tileMap = tiles.associateBy { it.x to it.y }
+        val spot = com.example.simulation.CozyActivitiesEngine.findBestFishingSpot(12, 10, tiles, tileMap)
+        assertEquals(5 to 5, spot)
+    }
+
+    @Test
+    fun eveningRiverPickAlwaysReturnsRiverPondSpecies() {
+        repeat(30) { idx ->
+            val caught = com.example.simulation.CozyActivitiesEngine.pickFish(
+                isOceanEdge = false,
+                isEvening = true,
+                random = kotlin.random.Random(idx * 17 + 3)
+            )
+            assertEquals(com.example.data.model.FishWaterKind.RIVER_POND, caught.waterKind)
+        }
+    }
 }
+
 
