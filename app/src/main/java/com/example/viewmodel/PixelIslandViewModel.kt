@@ -1350,6 +1350,11 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun savePostcardToAlbum(caption: String, season: String, weather: String, lighting: String, pngBytes: ByteArray) {
+        if (pngBytes.isEmpty() || pngBytes.size.toLong() > com.example.security.SecurityGuards.MAX_IMAGE_IMPORT_BYTES) {
+            sound.playSoftError()
+            emitToast("Could not save postcard image (invalid or too large).")
+            return
+        }
         val id = "pc_${UUID.randomUUID().toString().take(8)}"
         val fileName = "$id.png"
         val dir = getApplication<Application>().filesDir
@@ -1359,7 +1364,8 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
                 val card = SavedPostcard(
                     id = id,
                     fileName = fileName,
-                    caption = caption.trim().ifBlank { "Sunny day on Pixel Island" },
+                    caption = com.example.security.SecurityGuards.clampText(caption, 120)
+                        .ifBlank { "Sunny day on Pixel Island" },
                     season = season,
                     weather = weather,
                     lighting = lighting,
@@ -1808,25 +1814,27 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
 
     fun restoreFullBackup(json: String) {
         viewModelScope.launch {
-            val restored = repo.restoreFullBackupJson(json)
-            if (restored != null) {
-                val (chipJson, extrasJson) = restored
-                if (chipJson.isNotBlank()) {
-                    ChipTrackStore.importJson(chipJson)?.let { lib ->
-                        persistChipLibrary(lib)
-                    }
+            when (val result = repo.restoreFullBackup(json)) {
+                is com.example.data.repository.BackupRestoreResult.Failure -> {
+                    sound.playSoftError()
+                    emitToast(result.reason)
                 }
-                if (extrasJson.isNotBlank()) {
-                    IslandExtrasStore.fromJson(extrasJson)?.let { ext ->
-                        sound.musicVolume = ext.musicVolume
-                        persistIslandExtras(ext)
+                is com.example.data.repository.BackupRestoreResult.Success -> {
+                    val (chipJson, extrasJson) = result.chipLibraryJson to result.islandExtrasJson
+                    if (chipJson.isNotBlank()) {
+                        ChipTrackStore.importJson(chipJson)?.let { lib ->
+                            persistChipLibrary(lib)
+                        }
                     }
+                    if (extrasJson.isNotBlank()) {
+                        IslandExtrasStore.fromJson(extrasJson)?.let { ext ->
+                            sound.musicVolume = ext.musicVolume
+                            persistIslandExtras(ext)
+                        }
+                    }
+                    sound.playCoin()
+                    emitToast("Island backup (and 8-bit songs!) restored successfully!")
                 }
-                sound.playCoin()
-                emitToast("Island backup (and 8-bit songs!) restored successfully!")
-            } else {
-                sound.playSoftError()
-                emitToast("Could not read that backup file.")
             }
         }
     }
@@ -2146,28 +2154,36 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
     fun loadIslandFromSlot(slotIndex: Int) {
         val idx = slotIndex.coerceIn(1, 3)
         val snap = IslandSlotStore.loadSlot(getApplication<Application>().filesDir, idx)
-        if (snap == null) {
-            emitToast("Slot $idx is empty — save your island there first!")
+        if (snap == null || !snap.isValid()) {
+            emitToast("Slot $idx is empty or invalid — save your island there first!")
             return
         }
-        pushTerraformSnapshot("switch to ${snap.name}")
-        val ext = _islandExtras.value
-        val summaries = IslandSlotStore.listSummaries(getApplication<Application>().filesDir)
-        persistIslandExtras(
-            ext.copy(
-                tileElevations = snap.tileElevations,
-                bridgeTiles = snap.bridgeTiles,
-                stairTiles = snap.stairTiles,
-                gardenPlots = snap.gardenPlots,
-                activeSlotIndex = idx,
-                islandSlotsMeta = summaries
-            )
-        )
-        clampEntitiesToBounds(snap.width, snap.height)
         viewModelScope.launch {
-            repo.replaceAllTiles(snap.tiles)
-            repo.replaceAllObjects(snap.objects)
-            repo.updateSettings { it.copy(islandWidth = snap.width, islandHeight = snap.height) }
+            pushTerraformSnapshot("switch to ${snap.name}")
+            val applied = repo.applyIslandSlotSnapshot(
+                tiles = snap.tiles,
+                objects = snap.objects,
+                width = snap.width,
+                height = snap.height
+            )
+            if (!applied) {
+                sound.playSoftError()
+                emitToast("Could not load slot $idx. Your current island is unchanged.")
+                return@launch
+            }
+            val ext = _islandExtras.value
+            val summaries = IslandSlotStore.listSummaries(getApplication<Application>().filesDir)
+            persistIslandExtras(
+                ext.copy(
+                    tileElevations = snap.tileElevations,
+                    bridgeTiles = snap.bridgeTiles,
+                    stairTiles = snap.stairTiles,
+                    gardenPlots = snap.gardenPlots,
+                    activeSlotIndex = idx,
+                    islandSlotsMeta = summaries
+                )
+            )
+            clampEntitiesToBounds(snap.width, snap.height)
             sound.playCoin()
             emitToast("Loaded '${snap.name}' (${snap.width}×${snap.height})!")
         }

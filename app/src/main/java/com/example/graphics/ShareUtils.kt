@@ -3,10 +3,12 @@ package com.example.graphics
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import com.example.security.SecurityGuards
 import java.io.File
 
 /**
  * Zero-permission Sharesheet helper backed by FileProvider cache directory.
+ * Strictly confines exported files inside cacheDir/exports and cleans up stale files.
  */
 object ShareUtils {
     fun shareBytes(
@@ -16,11 +18,15 @@ object ShareUtils {
         bytes: ByteArray,
         title: String
     ): Boolean {
+        if (bytes.isEmpty() || bytes.size.toLong() > SecurityGuards.MAX_SHARE_EXPORT_BYTES) {
+            return false
+        }
         return runCatching {
             val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-            val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val file = File(dir, safeName)
-            file.writeBytes(bytes)
+            SecurityGuards.pruneStaleFiles(dir)
+            val safeName = SecurityGuards.sanitizeShareFileName(fileName)
+            val file = SecurityGuards.resolveConfinedFile(dir, safeName) ?: return@runCatching false
+            if (!SecurityGuards.writeBytesAtomic(file, bytes)) return@runCatching false
             val uri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",

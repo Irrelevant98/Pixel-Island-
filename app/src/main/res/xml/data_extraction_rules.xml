@@ -5,15 +5,29 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <include domain="database" path="pixel_island_local.db" />
+        <include domain="file" path="island_extras.json" />
+        <include domain="file" path="chiptune_tracks.json" />
+        <include domain="file" path="island_slots/" />
+        <include domain="file" path="postcards/" />
+
+        <!-- Explicit <include> rules above already exclude cache/ and no_backup/ -->
+        <exclude domain="file" path="island_extras.json.tmp" />
+        <exclude domain="file" path="island_extras.json.bak" />
+        <exclude domain="file" path="chiptune_tracks.json.tmp" />
+        <exclude domain="file" path="chiptune_tracks.json.bak" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <include domain="database" path="pixel_island_local.db" />
+        <include domain="file" path="island_extras.json" />
+        <include domain="file" path="chiptune_tracks.json" />
+        <include domain="file" path="island_slots/" />
+        <include domain="file" path="postcards/" />
+
+        <!-- Explicit <include> rules above already exclude cache/ and no_backup/ -->
+        <exclude domain="file" path="island_extras.json.tmp" />
+        <exclude domain="file" path="island_extras.json.bak" />
+        <exclude domain="file" path="chiptune_tracks.json.tmp" />
+        <exclude domain="file" path="chiptune_tracks.json.bak" />
     </device-transfer>
-    -->
 </data-extraction-rules>

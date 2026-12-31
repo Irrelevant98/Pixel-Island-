@@ -1,6 +1,7 @@
 package com.example.audio
 
 import com.example.data.local.SerializationHelper
+import com.example.security.SecurityGuards
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
@@ -527,10 +528,10 @@ object ChipTrackStore {
     }
 
     fun importJson(json: String): ChipLibraryState? {
-        if (json.isBlank()) return null
+        if (json.isBlank() || json.length > SecurityGuards.MAX_LOCAL_STORE_BYTES) return null
         return runCatching {
             val dto = adapter.fromJson(json) ?: return null
-            val savedTracks = dto.tracks.map { it.toModel() }
+            val savedTracks = dto.tracks.take(200).map { it.toModel() }
             val presetIds = ChipPresets.all.map { it.id }.toSet()
             val merged = ChipPresets.all + savedTracks.filter { it.id !in presetIds }
             val assignMap = mutableMapOf<ChipSfxSlot, String>()
@@ -545,14 +546,13 @@ object ChipTrackStore {
     }
 
     fun load(filesDir: File): ChipLibraryState {
-        val file = File(filesDir, FILE_NAME)
-        if (!file.exists()) return ChipLibraryState()
-        return runCatching { importJson(file.readText()) }.getOrNull() ?: ChipLibraryState()
+        val file = SecurityGuards.resolveConfinedFile(filesDir, FILE_NAME) ?: return ChipLibraryState()
+        val text = SecurityGuards.readLocalTextSafely(file, SecurityGuards.MAX_LOCAL_STORE_BYTES) ?: return ChipLibraryState()
+        return importJson(text) ?: ChipLibraryState()
     }
 
-    fun save(filesDir: File, state: ChipLibraryState) {
-        runCatching {
-            File(filesDir, FILE_NAME).writeText(exportJson(state))
-        }
+    fun save(filesDir: File, state: ChipLibraryState): Boolean {
+        val file = SecurityGuards.resolveConfinedFile(filesDir, FILE_NAME) ?: return false
+        return SecurityGuards.writeTextAtomic(file, exportJson(state))
     }
 }

@@ -71,10 +71,15 @@ import com.example.data.model.IslandFestivals
 import com.example.data.model.PersonalityTrait
 import com.example.data.model.RelationshipStatus
 import com.example.data.model.VillagerJob
+import com.example.security.SecurityGuards
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import com.example.ui.components.AssetThumbnailTile
+import com.example.ui.components.CollapsibleAssetSection
 import com.example.ui.components.CozyCard
 import com.example.ui.components.LayeredCharacterSprite
 import com.example.ui.components.MeterBar
@@ -133,11 +138,27 @@ fun CharactersScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                if (!json.isNullOrBlank()) vm.importCharacterJson(json)
-            }.onFailure {
-                vm.emitToast("Could not open character file.")
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            SecurityGuards.readTextWithLimit(stream, SecurityGuards.MAX_CHAR_JSON_BYTES)
+                        }
+                    }
+                }
+                result.onSuccess { json ->
+                    if (!json.isNullOrBlank()) {
+                        vm.importCharacterJson(json)
+                    } else {
+                        vm.emitToast("Character file was empty.")
+                    }
+                }.onFailure { err ->
+                    if (err is SecurityGuards.FileTooLargeException) {
+                        vm.emitToast(err.message ?: "Character file is too large.")
+                    } else {
+                        vm.emitToast("Could not open character file.")
+                    }
+                }
             }
         }
     }
@@ -684,6 +705,8 @@ private fun CharacterEditorSubScreen(
     var birthdayDay by remember { mutableIntStateOf(initial?.birthdayDay ?: 0) }
     var villagerJob by remember { mutableStateOf(initialJob) }
     var extraAccIds by remember { mutableStateOf(initialExtraAccessories) }
+    var baseLookExpanded by remember { mutableStateOf(true) }
+    var outfitSectionExpanded by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxSize()) {
         Surface(
@@ -785,34 +808,41 @@ private fun CharacterEditorSubScreen(
             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = pronouns, onValueChange = { pronouns = it }, label = { Text("Pronouns (e.g. she/her, he/him, they/them)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
-            Text("Sprite (includes your Pixel Studio creations!)", style = MaterialTheme.typography.titleSmall)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(spriteChoices, key = { it.id }) { a ->
-                    Surface(
-                        onClick = { spriteId = a.id },
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(if (spriteId == a.id) 2.5.dp else 1.dp, if (spriteId == a.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            PixelSpriteImage(a, a.name, Modifier.size(44.dp))
-                            Text(a.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                        }
+            val spriteName = assetMap[spriteId]?.name ?: "Default"
+            val portraitName = assetMap[portraitId]?.name ?: "Default"
+            CollapsibleAssetSection(
+                title = "Sprite & Portrait",
+                subtitle = "$spriteName • $portraitName",
+                count = spriteChoices.size,
+                expanded = baseLookExpanded,
+                onToggle = { baseLookExpanded = !baseLookExpanded },
+                headerTestTag = "char_base_look_section"
+            ) {
+                Text("Sprite (includes your Pixel Studio creations!)", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(spriteChoices, key = { it.id }) { a ->
+                        AssetThumbnailTile(
+                            asset = a,
+                            selected = spriteId == a.id,
+                            onClick = { spriteId = a.id },
+                            thumbnailSizeDp = 42,
+                            widthDp = 76
+                        )
                     }
                 }
-            }
-
-            Text("Portrait", style = MaterialTheme.typography.titleSmall)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(portraitChoices, key = { it.id }) { a ->
-                    Surface(
-                        onClick = { portraitId = a.id },
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(if (portraitId == a.id) 2.5.dp else 1.dp, if (portraitId == a.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            PixelSpriteImage(a, a.name, Modifier.size(44.dp))
-                            Text(a.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                        }
+                Spacer(Modifier.height(10.dp))
+                Text("Portrait", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(portraitChoices, key = { it.id }) { a ->
+                        AssetThumbnailTile(
+                            asset = a,
+                            selected = portraitId == a.id,
+                            onClick = { portraitId = a.id },
+                            thumbnailSizeDp = 42,
+                            widthDp = 76
+                        )
                     }
                 }
             }
@@ -853,89 +883,104 @@ private fun CharacterEditorSubScreen(
             }
             OutlinedTextField(value = customLines, onValueChange = { customLines = it }, label = { Text("Custom Dialogue Lines (one per line)") }, minLines = 3, modifier = Modifier.fillMaxWidth())
 
-            // Layered Pixel Hair, Clothing & Accessory Pickers
-            Text("Hairstyle Overlay", style = MaterialTheme.typography.titleSmall)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    FilterChip(selected = hairAssetId == null, onClick = { hairAssetId = null }, label = { Text("None") })
-                }
-                items(hairChoices, key = { it.id }) { a ->
-                    Surface(
-                        onClick = { hairAssetId = a.id },
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(if (hairAssetId == a.id) 2.5.dp else 1.dp, if (hairAssetId == a.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            PixelSpriteImage(a, a.name, Modifier.size(40.dp), showCheckerboard = true)
-                            Text(a.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                        }
-                    }
-                }
-            }
-
-            Text("Clothing Overlay", style = MaterialTheme.typography.titleSmall)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    FilterChip(selected = outfitAssetId == null, onClick = { outfitAssetId = null }, label = { Text("None") })
-                }
-                items(clothChoices, key = { it.id }) { a ->
-                    Surface(
-                        onClick = { outfitAssetId = a.id },
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(if (outfitAssetId == a.id) 2.5.dp else 1.dp, if (outfitAssetId == a.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            PixelSpriteImage(a, a.name, Modifier.size(40.dp), showCheckerboard = true)
-                            Text(a.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                        }
-                    }
-                }
-            }
-
-            if (accessoryChoices.isNotEmpty()) {
-                Text("Accessory Overlay", style = MaterialTheme.typography.titleSmall)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        FilterChip(selected = accessoryAssetId == null, onClick = { accessoryAssetId = null }, label = { Text("None") })
-                    }
-                    items(accessoryChoices, key = { it.id }) { a ->
-                        Surface(
-                            onClick = { accessoryAssetId = a.id },
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(if (accessoryAssetId == a.id) 2.5.dp else 1.dp, if (accessoryAssetId == a.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                PixelSpriteImage(a, a.name, Modifier.size(40.dp), showCheckerboard = true)
-                                Text(a.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Multi-layer Extra Accessories & Outfits (stack up to 4 on top!)
+            // Layered Pixel Hair, Clothing & Accessory Pickers (collapsible)
             val layerableChoices = remember(clothChoices, accessoryChoices) {
                 (accessoryChoices + clothChoices).distinctBy { it.id }
             }
-            if (layerableChoices.isNotEmpty() && initial != null) {
-                Text("Extra Layered Accessories & Outfits (stack up to 4)", style = MaterialTheme.typography.titleSmall)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(layerableChoices, key = { "xlay_${it.id}" }) { a ->
-                        val active = a.id in extraAccIds
-                        Surface(
-                            onClick = {
-                                onToggleExtraAccessory(initial.id, a.id)
-                                extraAccIds = if (active) extraAccIds - a.id else (extraAccIds + a.id).takeLast(4)
-                            },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(if (active) 2.5.dp else 1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.testTag("extra_layer_${a.id}")
-                        ) {
-                            Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                PixelSpriteImage(a, a.name, Modifier.size(40.dp), showCheckerboard = true)
-                                Text(a.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                            }
+            val equippedCount = listOfNotNull(hairAssetId, outfitAssetId, accessoryAssetId).size + extraAccIds.size
+            val outfitSummary = buildList {
+                hairAssetId?.let { assetMap[it]?.name }?.let { add(it) }
+                outfitAssetId?.let { assetMap[it]?.name }?.let { add(it) }
+                accessoryAssetId?.let { assetMap[it]?.name }?.let { add(it) }
+                if (extraAccIds.isNotEmpty()) add("+${extraAccIds.size} extra")
+            }.joinToString(" • ").ifBlank { "No overlays equipped" }
+
+            CollapsibleAssetSection(
+                title = "Hair, Outfit & Accessories",
+                subtitle = outfitSummary,
+                count = if (equippedCount > 0) equippedCount else null,
+                expanded = outfitSectionExpanded,
+                onToggle = { outfitSectionExpanded = !outfitSectionExpanded },
+                headerTestTag = "char_outfit_section"
+            ) {
+                Text("Hairstyle Overlay", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    item {
+                        FilterChip(selected = hairAssetId == null, onClick = { hairAssetId = null }, label = { Text("None") })
+                    }
+                    items(hairChoices, key = { it.id }) { a ->
+                        AssetThumbnailTile(
+                            asset = a,
+                            selected = hairAssetId == a.id,
+                            onClick = { hairAssetId = a.id },
+                            showCheckerboard = true,
+                            thumbnailSizeDp = 40,
+                            widthDp = 74
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Text("Clothing Overlay", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    item {
+                        FilterChip(selected = outfitAssetId == null, onClick = { outfitAssetId = null }, label = { Text("None") })
+                    }
+                    items(clothChoices, key = { it.id }) { a ->
+                        AssetThumbnailTile(
+                            asset = a,
+                            selected = outfitAssetId == a.id,
+                            onClick = { outfitAssetId = a.id },
+                            showCheckerboard = true,
+                            thumbnailSizeDp = 40,
+                            widthDp = 74
+                        )
+                    }
+                }
+
+                if (accessoryChoices.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("Accessory Overlay", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        item {
+                            FilterChip(selected = accessoryAssetId == null, onClick = { accessoryAssetId = null }, label = { Text("None") })
+                        }
+                        items(accessoryChoices, key = { it.id }) { a ->
+                            AssetThumbnailTile(
+                                asset = a,
+                                selected = accessoryAssetId == a.id,
+                                onClick = { accessoryAssetId = a.id },
+                                showCheckerboard = true,
+                                thumbnailSizeDp = 40,
+                                widthDp = 74
+                            )
+                        }
+                    }
+                }
+
+                // Multi-layer Extra Accessories & Outfits (stack up to 4 on top!)
+                if (layerableChoices.isNotEmpty() && initial != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("Extra Layered Accessories & Outfits (stack up to 4)", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(layerableChoices, key = { "xlay_${it.id}" }) { a ->
+                            val active = a.id in extraAccIds
+                            AssetThumbnailTile(
+                                asset = a,
+                                selected = active,
+                                onClick = {
+                                    onToggleExtraAccessory(initial.id, a.id)
+                                    extraAccIds = if (active) extraAccIds - a.id else (extraAccIds + a.id).takeLast(4)
+                                },
+                                showCheckerboard = true,
+                                thumbnailSizeDp = 40,
+                                widthDp = 74,
+                                modifier = Modifier.testTag("extra_layer_${a.id}")
+                            )
                         }
                     }
                 }

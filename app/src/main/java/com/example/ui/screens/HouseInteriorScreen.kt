@@ -1,7 +1,7 @@
 package com.example.ui.screens
 
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
+import com.example.graphics.PixelBitmapUtils
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -82,6 +82,9 @@ import com.example.data.model.RoomStylePresets
 import com.example.data.model.isBedItem
 import com.example.data.model.isSeatItem
 import com.example.data.model.isTableItem
+import com.example.ui.components.AssetCategoryDropdown
+import com.example.ui.components.AssetThumbnailTile
+import com.example.ui.components.CollapsibleAssetSection
 import com.example.ui.components.CozyCard
 import com.example.ui.components.LayeredCharacterSprite
 import com.example.ui.components.PixelSpriteImage
@@ -147,6 +150,10 @@ fun HouseInteriorScreen(
     }
 
     var selectedAssetId by remember { mutableStateOf(furnitureAssets.firstOrNull()?.id ?: "asset_furn_bed") }
+    var selectedFurnitureCat by remember { mutableStateOf<AssetCategory?>(null) }
+    var furnitureSectionExpanded by remember { mutableStateOf(true) }
+    var styleSectionExpanded by remember { mutableStateOf(false) }
+    var showPatternRow by remember { mutableStateOf(false) }
     var eraseMode by remember { mutableStateOf(false) }
     var floorPlanMode by remember { mutableStateOf(false) }
     var selectedPlanBrush by remember { mutableStateOf(FloorPlanBrush.CUTOUT) }
@@ -503,10 +510,10 @@ fun HouseInteriorScreen(
                             repeat(3) { slotIdx ->
                                 val poster = floorPosters[slotIdx]
                                 val card = poster?.let { p -> islandExtras.postcards.firstOrNull { it.id == p.postcardId } }
-                                val posterBmp = remember(card?.id) {
+                                val posterBmp = remember(card?.id, card?.fileName) {
                                     if (card != null) {
                                         val file = IslandExtrasStore.postcardFile(context.filesDir, card.fileName)
-                                        if (file.exists()) runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() else null
+                                        PixelBitmapUtils.decodeFileSafely(file, maxDim = 512)
                                     } else null
                                 }
                                 Box(
@@ -934,76 +941,121 @@ fun HouseInteriorScreen(
                 }
             }
 
-            // Furniture Picker
-            CozyCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Furniture & Decor", style = MaterialTheme.typography.titleMedium)
+            // Furniture & Decor Picker (collapsible + grouped category dropdown)
+            val interiorCategories = remember {
+                listOf(
+                    AssetCategory.FURNITURE,
+                    AssetCategory.DECORATION,
+                    AssetCategory.PLANT,
+                    AssetCategory.PET
+                )
+            }
+            val furnitureCounts = remember(furnitureAssets) {
+                furnitureAssets.groupingBy { it.category }.eachCount()
+            }
+            val filteredFurniture = remember(furnitureAssets, selectedFurnitureCat) {
+                if (selectedFurnitureCat == null) furnitureAssets
+                else furnitureAssets.filter { it.category == selectedFurnitureCat }
+            }
+            val activeFurnitureName = remember(furnitureAssets, selectedAssetId, eraseMode) {
+                if (eraseMode) "Remove mode active"
+                else furnitureAssets.firstOrNull { it.id == selectedAssetId }?.let { "Selected: ${it.name}" } ?: "Tap to choose an item"
+            }
+
+            CollapsibleAssetSection(
+                title = "Furniture & Decor",
+                subtitle = activeFurnitureName,
+                count = filteredFurniture.size,
+                expanded = furnitureSectionExpanded,
+                onToggle = { furnitureSectionExpanded = !furnitureSectionExpanded },
+                headerTestTag = "interior_furniture_section_header",
+                trailingAction = {
                     FilterChip(
                         selected = eraseMode,
                         onClick = { eraseMode = !eraseMode },
                         label = { Text(if (eraseMode) "Removing" else "Remove") },
-                        leadingIcon = { Icon(Icons.Rounded.Delete, null, Modifier.size(16.dp)) }
+                        leadingIcon = { Icon(Icons.Rounded.Delete, null, Modifier.size(16.dp)) },
+                        modifier = Modifier.testTag("interior_remove_toggle_btn")
                     )
                 }
+            ) {
+                AssetCategoryDropdown(
+                    selectedCategory = selectedFurnitureCat,
+                    categories = interiorCategories,
+                    counts = furnitureCounts,
+                    onSelect = { selectedFurnitureCat = it },
+                    prefix = "Category:",
+                    buttonTestTag = "interior_furniture_category_dropdown",
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Spacer(Modifier.height(8.dp))
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(end = 8.dp)
                 ) {
-                    items(furnitureAssets, key = { it.id }) { asset ->
-                        val selected = !eraseMode && selectedAssetId == asset.id
-                        Surface(
+                    items(filteredFurniture, key = { it.id }) { asset ->
+                        AssetThumbnailTile(
+                            asset = asset,
+                            selected = !eraseMode && selectedAssetId == asset.id,
                             onClick = {
                                 eraseMode = false
                                 selectedAssetId = asset.id
                             },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(
-                                if (selected) 2.dp else 1.dp,
-                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .width(74.dp)
-                                    .padding(6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                PixelSpriteImage(asset, asset.name, Modifier.size(36.dp))
-                                Text(
-                                    asset.name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
+                            thumbnailSizeDp = 36,
+                            widthDp = 74,
+                            modifier = Modifier.testTag("interior_furn_asset_${asset.id}")
+                        )
                     }
                 }
             }
 
-            // Wallpaper & Floor Customizer (presets + any custom Pixel Art asset!)
-            CozyCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Rounded.Palette, null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Wall & Floor Style", style = MaterialTheme.typography.titleMedium)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = styleTab == 0, onClick = { styleTab = 0 }, label = { Text("Wall") })
-                        FilterChip(selected = styleTab == 1, onClick = { styleTab = 1 }, label = { Text("Floor") })
+            // Wallpaper & Floor Customizer (collapsible section with presets + custom Pixel Art patterns)
+            val patternCandidates = remember(assets) {
+                assets.filter { it.category in listOf(AssetCategory.ENVIRONMENT, AssetCategory.DECORATION) || !it.isStarter }
+            }
+            CollapsibleAssetSection(
+                title = "Wall & Floor Style",
+                subtitle = "Colors, textures & custom pixel patterns",
+                expanded = styleSectionExpanded,
+                onToggle = { styleSectionExpanded = !styleSectionExpanded },
+                headerTestTag = "interior_style_section_header",
+                trailingAction = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(16.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(runCatching { Color(android.graphics.Color.parseColor(effectiveWallHex)) }.getOrDefault(Color.Gray))
+                                .border(1.dp, Color.Black.copy(alpha = 0.25f), RoundedCornerShape(4.dp))
+                        )
+                        Box(
+                            Modifier
+                                .size(16.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(runCatching { Color(android.graphics.Color.parseColor(effectiveFloorHex)) }.getOrDefault(Color.Gray))
+                                .border(1.dp, Color.Black.copy(alpha = 0.25f), RoundedCornerShape(4.dp))
+                        )
                     }
                 }
-                Spacer(Modifier.height(8.dp))
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(selected = styleTab == 0, onClick = { styleTab = 0 }, label = { Text("Wall") })
+                    FilterChip(selected = styleTab == 1, onClick = { styleTab = 1 }, label = { Text("Floor") })
+                    Spacer(Modifier.weight(1f))
+                    if (patternCandidates.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showPatternRow = !showPatternRow },
+                            modifier = Modifier.testTag("interior_toggle_patterns_btn")
+                        ) {
+                            Text(if (showPatternRow) "Hide Patterns" else "Patterns (${patternCandidates.size})")
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
                 val presets = if (styleTab == 0) RoomStylePresets.walls else RoomStylePresets.floors
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(presets, key = { "${styleTab}_${it.id}" }) { preset ->
@@ -1032,29 +1084,23 @@ fun HouseInteriorScreen(
                         )
                     }
                 }
-                val patternCandidates = remember(assets) {
-                    assets.filter { it.category in listOf(AssetCategory.ENVIRONMENT, AssetCategory.DECORATION) || !it.isStarter }
-                }
-                if (patternCandidates.isNotEmpty()) {
+                if (patternCandidates.isNotEmpty() && showPatternRow) {
                     Spacer(Modifier.height(8.dp))
                     Text("Or tile a Pixel Art pattern:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(4.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(patternCandidates, key = { "pat_${styleTab}_${it.id}" }) { pat ->
                             val isSelected = (if (styleTab == 0) effectiveWallAssetId else effectiveFloorAssetId) == pat.id
-                            Surface(
+                            AssetThumbnailTile(
+                                asset = pat,
+                                selected = isSelected,
                                 onClick = {
                                     if (styleTab == 0) vm.updateFloorStyle(buildingId, activeFloor, wallAssetId = pat.id)
                                     else vm.updateFloorStyle(buildingId, activeFloor, floorAssetId = pat.id)
                                 },
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(if (isSelected) 2.dp else 1.dp, if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
-                            ) {
-                                Column(Modifier.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                    PixelSpriteImage(pat, pat.name, Modifier.size(30.dp))
-                                    Text(pat.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                }
-                            }
+                                thumbnailSizeDp = 30,
+                                widthDp = 68
+                            )
                         }
                     }
                 }
@@ -1183,8 +1229,8 @@ fun HouseInteriorScreen(
                     ) {
                         islandExtras.postcards.forEach { card ->
                             val file = IslandExtrasStore.postcardFile(context.filesDir, card.fileName)
-                            val bmp = remember(card.id) {
-                                if (file.exists()) runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() else null
+                            val bmp = remember(card.id, card.fileName) {
+                                PixelBitmapUtils.decodeFileSafely(file, maxDim = 512)
                             }
                             Surface(
                                 onClick = {

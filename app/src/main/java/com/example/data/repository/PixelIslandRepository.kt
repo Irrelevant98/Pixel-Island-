@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import androidx.room.withTransaction
 import com.example.data.local.AnimationProjectEntity
 import com.example.data.local.CharacterEntity
 import com.example.data.local.CustomSelfCareActivityEntity
@@ -27,6 +28,7 @@ import com.example.data.model.PixelLayer
 import com.example.data.model.TileType
 import com.example.data.seed.StarterAssets
 import com.example.graphics.PixelBitmapUtils
+import com.example.security.SecurityGuards
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -77,26 +79,28 @@ class PixelIslandRepository(private val db: PixelIslandDatabase) {
         }
 
         val starterAssets = StarterAssets.starterAssets
-        db.assetDao().upsertAll(starterAssets.map { it.toEntity() })
-        db.animationDao().upsertAll(StarterAssets.createStarterAnimations(starterAssets).map { it.toEntity() })
-        db.characterDao().upsertAll(StarterAssets.starterCharacters)
-        db.relationshipDao().upsertAllRelationships(StarterAssets.starterRelationships)
-        db.relationshipDao().insertAllEvents(StarterAssets.starterLifeEvents)
         val initW = 16
         val initH = 12
-        db.worldDao().upsertTiles(StarterAssets.generateIslandTiles(initW, initH))
-        db.worldDao().upsertObjects(StarterAssets.starterObjects)
-        db.worldDao().upsertAllInteriors(StarterAssets.starterInteriors)
-        db.selfCareDao().upsertAllConfigs(StarterAssets.starterSelfCareConfigs)
-        db.inventoryDao().unlockAll(StarterAssets.starterUnlockedIds.map { UnlockedItemEntity(it) })
-        db.settingsDao().upsertPalette(StarterAssets.defaultPalette)
-        db.settingsDao().upsertSettings(
-            (existing ?: GameSettingsEntity()).copy(
-                islandWidth = initW,
-                islandHeight = initH,
-                starterSeeded = true
+        db.withTransaction {
+            db.assetDao().upsertAll(starterAssets.map { it.toEntity() })
+            db.animationDao().upsertAll(StarterAssets.createStarterAnimations(starterAssets).map { it.toEntity() })
+            db.characterDao().upsertAll(StarterAssets.starterCharacters)
+            db.relationshipDao().upsertAllRelationships(StarterAssets.starterRelationships)
+            db.relationshipDao().insertAllEvents(StarterAssets.starterLifeEvents)
+            db.worldDao().upsertTiles(StarterAssets.generateIslandTiles(initW, initH))
+            db.worldDao().upsertObjects(StarterAssets.starterObjects)
+            db.worldDao().upsertAllInteriors(StarterAssets.starterInteriors)
+            db.selfCareDao().upsertAllConfigs(StarterAssets.starterSelfCareConfigs)
+            db.inventoryDao().unlockAll(StarterAssets.starterUnlockedIds.map { UnlockedItemEntity(it) })
+            db.settingsDao().upsertPalette(StarterAssets.defaultPalette)
+            db.settingsDao().upsertSettings(
+                (existing ?: GameSettingsEntity()).copy(
+                    islandWidth = initW,
+                    islandHeight = initH,
+                    starterSeeded = true
+                )
             )
-        )
+        }
     }
 
     // Assets
@@ -163,8 +167,11 @@ class PixelIslandRepository(private val db: PixelIslandDatabase) {
     }
 
     suspend fun replaceAllTiles(tiles: List<IslandTileEntity>) = withContext(Dispatchers.IO) {
-        db.worldDao().deleteAllTiles()
-        db.worldDao().upsertTiles(tiles)
+        if (tiles.isEmpty()) return@withContext
+        db.withTransaction {
+            db.worldDao().deleteAllTiles()
+            db.worldDao().upsertTiles(tiles)
+        }
     }
 
     suspend fun upsertObjects(objects: List<PlacedObjectEntity>) = withContext(Dispatchers.IO) {
@@ -172,8 +179,33 @@ class PixelIslandRepository(private val db: PixelIslandDatabase) {
     }
 
     suspend fun replaceAllObjects(objects: List<PlacedObjectEntity>) = withContext(Dispatchers.IO) {
-        db.worldDao().deleteAllObjects()
-        if (objects.isNotEmpty()) db.worldDao().upsertObjects(objects)
+        db.withTransaction {
+            db.worldDao().deleteAllObjects()
+            if (objects.isNotEmpty()) db.worldDao().upsertObjects(objects)
+        }
+    }
+
+    suspend fun applyIslandSlotSnapshot(
+        tiles: List<IslandTileEntity>,
+        objects: List<PlacedObjectEntity>,
+        width: Int,
+        height: Int
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (tiles.isEmpty() ||
+            width !in SecurityGuards.MIN_PIXEL_GRID_DIM..SecurityGuards.MAX_PIXEL_GRID_DIM ||
+            height !in SecurityGuards.MIN_PIXEL_GRID_DIM..SecurityGuards.MAX_PIXEL_GRID_DIM
+        ) return@withContext false
+        runCatching {
+            db.withTransaction {
+                db.worldDao().deleteAllTiles()
+                db.worldDao().upsertTiles(tiles)
+                db.worldDao().deleteAllObjects()
+                if (objects.isNotEmpty()) db.worldDao().upsertObjects(objects)
+                val current = db.settingsDao().getSettingsOnce() ?: GameSettingsEntity()
+                db.settingsDao().upsertSettings(current.copy(islandWidth = width, islandHeight = height))
+            }
+            true
+        }.getOrDefault(false)
     }
 
     suspend fun placeObject(obj: PlacedObjectEntity) = withContext(Dispatchers.IO) {
@@ -263,17 +295,28 @@ class PixelIslandRepository(private val db: PixelIslandDatabase) {
         val shiftedObjects = db.worldDao().getObjectsOnce().map {
             it.copy(tileX = it.tileX + offsetX, tileY = it.tileY + offsetY)
         }
-        db.worldDao().deleteAllTiles()
-        db.worldDao().upsertTiles(newTiles)
-        db.worldDao().upsertObjects(shiftedObjects)
-        db.settingsDao().upsertSettings(
-            s.copy(
-                islandWidth = newW,
-                islandHeight = newH,
-                expansionLevel = s.expansionLevel + 1
+        db.withTransaction {
+            db.worldDao().deleteAllTiles()
+            db.worldDao().upsertTiles(newTiles)
+            db.worldDao().upsertObjects(shiftedObjects)
+            db.settingsDao().upsertSettings(
+                s.copy(
+                    islandWidth = newW,
+                    islandHeight = newH,
+                    expansionLevel = s.expansionLevel + 1
+                )
             )
-        )
-        logLifeEvent("The island grew larger! New cozy meadow space is ready.", "star", emptyList())
+            db.relationshipDao().insertEvent(
+                LifeEventEntity(
+                    id = "ev_${UUID.randomUUID()}",
+                    summary = "The island grew larger! New cozy meadow space is ready.",
+                    iconType = "star",
+                    participantIdsCsv = "",
+                    eventCategory = "SOCIAL",
+                    timestamp = System.currentTimeMillis()
+                )
+            )
+        }
     }
 
     suspend fun resizeIslandTo(
@@ -283,20 +326,32 @@ class PixelIslandRepository(private val db: PixelIslandDatabase) {
         relocatedObjects: List<PlacedObjectEntity>,
         label: String
     ) = withContext(Dispatchers.IO) {
+        if (newTiles.isEmpty()) return@withContext
         val s = db.settingsDao().getSettingsOnce() ?: GameSettingsEntity()
-        db.worldDao().deleteAllTiles()
-        db.worldDao().upsertTiles(newTiles)
-        if (relocatedObjects.isNotEmpty()) {
-            db.worldDao().upsertObjects(relocatedObjects)
-        }
-        db.settingsDao().upsertSettings(
-            s.copy(
-                islandWidth = newWidth,
-                islandHeight = newHeight,
-                expansionLevel = s.expansionLevel + 1
+        db.withTransaction {
+            db.worldDao().deleteAllTiles()
+            db.worldDao().upsertTiles(newTiles)
+            if (relocatedObjects.isNotEmpty()) {
+                db.worldDao().upsertObjects(relocatedObjects)
+            }
+            db.settingsDao().upsertSettings(
+                s.copy(
+                    islandWidth = newWidth,
+                    islandHeight = newHeight,
+                    expansionLevel = s.expansionLevel + 1
+                )
             )
-        )
-        logLifeEvent("Resized the island to $label (${newWidth}×${newHeight})!", "star", emptyList(), "MILESTONE")
+            db.relationshipDao().insertEvent(
+                LifeEventEntity(
+                    id = "ev_${UUID.randomUUID()}",
+                    summary = "Resized the island to $label (${newWidth}×${newHeight})!",
+                    iconType = "star",
+                    participantIdsCsv = "",
+                    eventCategory = "MILESTONE",
+                    timestamp = System.currentTimeMillis()
+                )
+            )
+        }
     }
 
     // Self-care & Economy
@@ -429,41 +484,63 @@ class PixelIslandRepository(private val db: PixelIslandDatabase) {
     }
 
     suspend fun importCharacterJson(json: String): CharacterEntity? = withContext(Dispatchers.IO) {
-        val bundle = runCatching { SerializationHelper.charExportAdapter.fromJson(json) }.getOrNull() ?: return@withContext null
+        val validation = BackupValidator.validateCharacterBundle(json)
+        val bundle = (validation as? CharacterBundleValidationResult.Valid)?.bundle ?: return@withContext null
         val newCharId = "char_${UUID.randomUUID().toString().take(8)}"
+        var spriteAsset: PixelAsset? = null
+        var portraitAsset: PixelAsset? = null
         var spriteId = "asset_char_custom"
         var portraitId = "asset_port_custom"
+
         if (!bundle.spriteAssetBase64.isNullOrBlank()) {
-            val w = bundle.spriteWidth.coerceIn(8, 64)
-            val h = bundle.spriteHeight.coerceIn(8, 64)
-            val px = PixelBitmapUtils.decodePixels(bundle.spriteAssetBase64, w * h)
+            val w = bundle.spriteWidth
+            val h = bundle.spriteHeight
+            val px = PixelBitmapUtils.decodePixelsStrict(bundle.spriteAssetBase64, w * h) ?: return@withContext null
             spriteId = "asset_imp_spr_$newCharId"
-            saveAsset(PixelAsset(spriteId, "${bundle.name} Sprite", AssetCategory.CHARACTER_SPRITE, w, h, listOf(PixelLayer("l1", "Base", true, px))))
+            spriteAsset = PixelAsset(spriteId, "${bundle.name} Sprite", AssetCategory.CHARACTER_SPRITE, w, h, listOf(PixelLayer("l1", "Base", true, px)))
         }
         if (!bundle.portraitAssetBase64.isNullOrBlank()) {
-            val w = bundle.portraitWidth.coerceIn(8, 64)
-            val h = bundle.portraitHeight.coerceIn(8, 64)
-            val px = PixelBitmapUtils.decodePixels(bundle.portraitAssetBase64, w * h)
+            val w = bundle.portraitWidth
+            val h = bundle.portraitHeight
+            val px = PixelBitmapUtils.decodePixelsStrict(bundle.portraitAssetBase64, w * h) ?: return@withContext null
             portraitId = "asset_imp_prt_$newCharId"
-            saveAsset(PixelAsset(portraitId, "${bundle.name} Portrait", AssetCategory.PORTRAIT, w, h, listOf(PixelLayer("l1", "Base", true, px))))
+            portraitAsset = PixelAsset(portraitId, "${bundle.name} Portrait", AssetCategory.PORTRAIT, w, h, listOf(PixelLayer("l1", "Base", true, px)))
         }
+
         val entity = CharacterEntity(
             id = newCharId,
-            name = bundle.name.ifBlank { "Islander" },
-            pronouns = bundle.pronouns.ifBlank { "they/them" },
-            personality = bundle.personality.ifBlank { "COZY" },
+            name = bundle.name,
+            pronouns = bundle.pronouns,
+            personality = bundle.personality,
             personalityDescription = bundle.personalityDescription,
             hobbies = bundle.hobbies,
             likes = bundle.likes,
             dislikes = bundle.dislikes,
-            dialogueStyle = bundle.dialogueStyle.ifBlank { "Warm" },
+            dialogueStyle = bundle.dialogueStyle,
             customLines = bundle.customLines,
             spriteAssetId = spriteId,
             portraitAssetId = portraitId
         )
-        db.characterDao().upsert(entity)
-        logLifeEvent("${entity.name} moved to the island via character backup!", "home", listOf(entity.id))
-        entity
+        runCatching {
+            db.withTransaction {
+                spriteAsset?.let { db.assetDao().upsert(it.copy(updatedAt = System.currentTimeMillis()).toEntity()) }
+                portraitAsset?.let { db.assetDao().upsert(it.copy(updatedAt = System.currentTimeMillis()).toEntity()) }
+                db.characterDao().upsert(entity)
+                db.relationshipDao().insertEvent(
+                    LifeEventEntity(
+                        id = "ev_${UUID.randomUUID()}",
+                        summary = "${entity.name} moved to the island via character backup!",
+                        iconType = "home",
+                        participantIdsCsv = entity.id,
+                        eventCategory = "SOCIAL",
+                        timestamp = System.currentTimeMillis()
+                    )
+                )
+            }
+            spriteAsset?.let { PixelBitmapUtils.invalidateCache(it.id) }
+            portraitAsset?.let { PixelBitmapUtils.invalidateCache(it.id) }
+            entity
+        }.getOrNull()
     }
 
     // Full Manual Local Backup & Restore
@@ -492,53 +569,59 @@ class PixelIslandRepository(private val db: PixelIslandDatabase) {
         SerializationHelper.backupAdapter.toJson(bundle)
     }
 
-    suspend fun restoreFullBackupJson(json: String): Pair<String, String>? = withContext(Dispatchers.IO) {
-        val bundle = runCatching { SerializationHelper.backupAdapter.fromJson(json) }.getOrNull() ?: return@withContext null
-        val assets: List<PixelAssetEntity> = SerializationHelper.jsonToList(bundle.assetsJson)
-        val animations: List<AnimationProjectEntity> = SerializationHelper.jsonToList(bundle.animationsJson)
-        val chars: List<CharacterEntity> = SerializationHelper.jsonToList(bundle.charactersJson)
-        val rels: List<RelationshipEntity> = SerializationHelper.jsonToList(bundle.relationshipsJson)
-        val events: List<LifeEventEntity> = SerializationHelper.jsonToList(bundle.lifeEventsJson)
-        val tiles: List<IslandTileEntity> = SerializationHelper.jsonToList(bundle.tilesJson)
-        val objs: List<PlacedObjectEntity> = SerializationHelper.jsonToList(bundle.placedObjectsJson)
-        val interiors: List<HouseInteriorItemEntity> = SerializationHelper.jsonToList(bundle.interiorsJson)
-        val logs: List<SelfCareLogEntity> = SerializationHelper.jsonToList(bundle.selfCareLogsJson)
-        val configs: List<SelfCareCategoryConfigEntity> = SerializationHelper.jsonToList(bundle.selfCareConfigsJson)
-        val customActivities: List<CustomSelfCareActivityEntity> = SerializationHelper.jsonToList(bundle.customSelfCareJson)
-        val unlocked: List<UnlockedItemEntity> = SerializationHelper.jsonToList(bundle.unlockedItemsJson)
-        val palette: List<PaletteColorEntity> = SerializationHelper.jsonToList(bundle.paletteJson)
-        val settings: GameSettingsEntity? = SerializationHelper.jsonToObj(bundle.settingsJson)
+    /**
+     * Validates the entire backup before modifying any table, then applies all changes
+     * inside a single atomic Room transaction so any failure rolls back completely.
+     */
+    suspend fun restoreFullBackup(json: String): BackupRestoreResult = withContext(Dispatchers.IO) {
+        val validated = when (val result = BackupValidator.validateFullBackup(json)) {
+            is BackupValidationResult.Invalid -> return@withContext BackupRestoreResult.Failure(result.reason)
+            is BackupValidationResult.Valid -> result.backup
+        }
 
-        db.assetDao().deleteAll()
-        db.animationDao().deleteAll()
-        db.characterDao().deleteAll()
-        db.relationshipDao().deleteAllRelationships()
-        db.relationshipDao().deleteAllEvents()
-        db.worldDao().deleteAllTiles()
-        db.worldDao().deleteAllObjects()
-        db.worldDao().deleteAllInteriors()
-        db.selfCareDao().deleteAllLogs()
-        db.selfCareDao().deleteAllConfigs()
-        db.selfCareDao().deleteAllCustomActivities()
-        db.inventoryDao().deleteAll()
-        db.settingsDao().deleteAllPalette()
+        try {
+            db.withTransaction {
+                db.assetDao().deleteAll()
+                db.animationDao().deleteAll()
+                db.characterDao().deleteAll()
+                db.relationshipDao().deleteAllRelationships()
+                db.relationshipDao().deleteAllEvents()
+                db.worldDao().deleteAllTiles()
+                db.worldDao().deleteAllObjects()
+                db.worldDao().deleteAllInteriors()
+                db.selfCareDao().deleteAllLogs()
+                db.selfCareDao().deleteAllConfigs()
+                db.selfCareDao().deleteAllCustomActivities()
+                db.inventoryDao().deleteAll()
+                db.settingsDao().deleteAllPalette()
 
-        db.assetDao().upsertAll(assets)
-        db.animationDao().upsertAll(animations)
-        db.characterDao().upsertAll(chars)
-        db.relationshipDao().upsertAllRelationships(rels)
-        db.relationshipDao().insertAllEvents(events)
-        db.worldDao().upsertTiles(tiles)
-        db.worldDao().upsertObjects(objs)
-        db.worldDao().upsertAllInteriors(interiors)
-        db.selfCareDao().insertAllLogs(logs)
-        db.selfCareDao().upsertAllConfigs(configs)
-        if (customActivities.isNotEmpty()) db.selfCareDao().upsertAllCustomActivities(customActivities)
-        db.inventoryDao().unlockAll(unlocked)
-        if (palette.isNotEmpty()) db.settingsDao().upsertPalette(palette)
-        if (settings != null) db.settingsDao().upsertSettings(settings.copy(starterSeeded = true))
-
-        PixelBitmapUtils.invalidateCache()
-        bundle.chipLibraryJson to bundle.islandExtrasJson
+                if (validated.assets.isNotEmpty()) db.assetDao().upsertAll(validated.assets)
+                if (validated.animations.isNotEmpty()) db.animationDao().upsertAll(validated.animations)
+                if (validated.characters.isNotEmpty()) db.characterDao().upsertAll(validated.characters)
+                if (validated.relationships.isNotEmpty()) db.relationshipDao().upsertAllRelationships(validated.relationships)
+                if (validated.lifeEvents.isNotEmpty()) db.relationshipDao().insertAllEvents(validated.lifeEvents)
+                db.worldDao().upsertTiles(validated.tiles)
+                if (validated.placedObjects.isNotEmpty()) db.worldDao().upsertObjects(validated.placedObjects)
+                if (validated.interiors.isNotEmpty()) db.worldDao().upsertAllInteriors(validated.interiors)
+                if (validated.selfCareLogs.isNotEmpty()) db.selfCareDao().insertAllLogs(validated.selfCareLogs)
+                if (validated.selfCareConfigs.isNotEmpty()) db.selfCareDao().upsertAllConfigs(validated.selfCareConfigs)
+                if (validated.customSelfCareActivities.isNotEmpty()) {
+                    db.selfCareDao().upsertAllCustomActivities(validated.customSelfCareActivities)
+                }
+                if (validated.unlockedItems.isNotEmpty()) db.inventoryDao().unlockAll(validated.unlockedItems)
+                if (validated.palette.isNotEmpty()) db.settingsDao().upsertPalette(validated.palette)
+                db.settingsDao().upsertSettings(validated.settings)
+            }
+            PixelBitmapUtils.invalidateCache()
+            BackupRestoreResult.Success(validated.chipLibraryJson, validated.islandExtrasJson)
+        } catch (_: Exception) {
+            BackupRestoreResult.Failure("Database restore failed. Your existing progress was preserved.")
+        }
     }
+
+    suspend fun restoreFullBackupJson(json: String): Pair<String, String>? =
+        when (val r = restoreFullBackup(json)) {
+            is BackupRestoreResult.Success -> r.chipLibraryJson to r.islandExtrasJson
+            is BackupRestoreResult.Failure -> null
+        }
 }

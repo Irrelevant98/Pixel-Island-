@@ -41,9 +41,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.GameMode
+import com.example.security.SecurityGuards
 import com.example.ui.components.CozyCard
 import com.example.viewmodel.PixelIslandViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsScreen(
@@ -77,11 +80,27 @@ fun SettingsScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                if (!json.isNullOrBlank()) vm.restoreFullBackup(json)
-            }.onFailure {
-                vm.emitToast("Could not read backup file.")
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            SecurityGuards.readTextWithLimit(stream, SecurityGuards.MAX_BACKUP_JSON_BYTES)
+                        }
+                    }
+                }
+                result.onSuccess { json ->
+                    if (!json.isNullOrBlank()) {
+                        vm.restoreFullBackup(json)
+                    } else {
+                        vm.emitToast("Backup file was empty.")
+                    }
+                }.onFailure { err ->
+                    if (err is SecurityGuards.FileTooLargeException) {
+                        vm.emitToast(err.message ?: "Backup file is too large.")
+                    } else {
+                        vm.emitToast("Could not read backup file.")
+                    }
+                }
             }
         }
     }

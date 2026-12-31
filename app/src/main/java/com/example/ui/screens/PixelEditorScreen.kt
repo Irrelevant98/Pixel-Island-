@@ -85,6 +85,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -109,10 +110,15 @@ import com.example.data.model.PixelPoint
 import com.example.data.model.PixelRect
 import com.example.graphics.PixelBitmapUtils
 import com.example.graphics.PixelUndoRedoStack
+import com.example.security.SecurityGuards
+import com.example.ui.components.AssetCategoryDropdown
 import com.example.ui.components.CheckerboardBackground
 import com.example.ui.components.CozyCard
 import com.example.ui.components.PixelSwatch
 import com.example.viewmodel.PixelIslandViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.math.floor
 
@@ -132,6 +138,7 @@ fun PixelEditorScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val allPaletteColors by vm.palette.collectAsStateWithLifecycle()
     val paletteNames = remember(allPaletteColors) {
         allPaletteColors.map { it.paletteName }.distinct().ifEmpty { listOf("Cozy") }
@@ -144,7 +151,6 @@ fun PixelEditorScreen(
 
     var projectName by remember(initialAsset.id) { mutableStateOf(initialAsset.name) }
     var category by remember(initialAsset.id) { mutableStateOf(initialAsset.category) }
-    var showCategoryMenu by remember { mutableStateOf(false) }
 
     var canvasWidth by remember(initialAsset.id) { mutableIntStateOf(initialAsset.width.coerceIn(8, 64)) }
     var canvasHeight by remember(initialAsset.id) { mutableIntStateOf(initialAsset.height.coerceIn(8, 64)) }
@@ -316,23 +322,37 @@ fun PixelEditorScreen(
         }
     }
 
-    // PNG Import (Zero-permission Android Photo Picker!)
+    // PNG Import (Zero-permission Android Photo Picker with bounded IO-thread decode!)
     val importPngLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes != null) {
-                    val imported = PixelBitmapUtils.importPngToGrid(bytes, canvasWidth, canvasHeight)
+            val targetW = canvasWidth
+            val targetH = canvasHeight
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                            SecurityGuards.readBytesWithLimit(stream, SecurityGuards.MAX_IMAGE_IMPORT_BYTES)
+                        } ?: return@runCatching null
+                        PixelBitmapUtils.importPngToGrid(bytes, targetW, targetH)
+                    }
+                }
+                result.onSuccess { imported ->
                     if (imported != null) {
                         pushUndo()
                         updateActivePixels(imported)
                         vm.emitToast("Imported image onto active layer!")
+                    } else {
+                        vm.emitToast("Image could not be imported (unsupported or too large).")
+                    }
+                }.onFailure { err ->
+                    if (err is SecurityGuards.FileTooLargeException) {
+                        vm.emitToast(err.message ?: "Image file is too large (max 10 MB).")
+                    } else {
+                        vm.emitToast("Could not import image.")
                     }
                 }
-            }.onFailure {
-                vm.emitToast("Could not import image.")
             }
         }
     }
@@ -441,25 +461,18 @@ fun PixelEditorScreen(
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-                Box {
-                    OutlinedButton(onClick = { showCategoryMenu = true }) {
-                        Text(category.label)
-                    }
-                    DropdownMenu(expanded = showCategoryMenu, onDismissRequest = { showCategoryMenu = false }) {
-                        AssetCategory.entries.forEach { cat ->
-                            DropdownMenuItem(
-                                text = { Text(cat.label) },
-                                onClick = {
-                                    if (category != cat) {
-                                        category = cat
-                                        isDirty = true
-                                    }
-                                    showCategoryMenu = false
-                                }
-                            )
+                AssetCategoryDropdown(
+                    selectedCategory = category,
+                    onSelect = { cat ->
+                        if (cat != null && category != cat) {
+                            category = cat
+                            isDirty = true
                         }
-                    }
-                }
+                    },
+                    includeAll = false,
+                    prefix = null,
+                    buttonTestTag = "pixel_editor_category_dropdown"
+                )
             }
 
             // Adjustable Canvas Grid Size Selector (16×16, 32×32, 64×64, Custom)

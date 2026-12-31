@@ -845,6 +845,17 @@ class PixelIslandCoreTest {
             assertEquals(com.example.data.model.FishWaterKind.RIVER_POND, caught.waterKind)
         }
     }
+
+    @Test
+    fun assetCategoryGroupsCoverAllCategoriesWithoutDuplicates() {
+        val grouped = com.example.ui.components.AssetCategoryGroup.entries.flatMap { it.categories }
+        assertEquals(com.example.data.model.AssetCategory.entries.size, grouped.size)
+        assertEquals(com.example.data.model.AssetCategory.entries.toSet(), grouped.toSet())
+        com.example.data.model.AssetCategory.entries.forEach { cat ->
+            val owner = com.example.ui.components.AssetCategoryGroup.of(cat)
+            assertTrue(cat in owner.categories)
+        }
+    }
 }
 
 

@@ -6,8 +6,16 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Explicitly include player database, settings JSON, saved island slots, and postcards -->
+    <include domain="database" path="pixel_island_local.db" />
+    <include domain="file" path="island_extras.json" />
+    <include domain="file" path="chiptune_tracks.json" />
+    <include domain="file" path="island_slots/" />
+    <include domain="file" path="postcards/" />
+
+    <!-- Because explicit <include> rules are used, cache/ and no_backup/ are already excluded -->
+    <exclude domain="file" path="island_extras.json.tmp" />
+    <exclude domain="file" path="island_extras.json.bak" />
+    <exclude domain="file" path="chiptune_tracks.json.tmp" />
+    <exclude domain="file" path="chiptune_tracks.json.bak" />
 </full-backup-content>

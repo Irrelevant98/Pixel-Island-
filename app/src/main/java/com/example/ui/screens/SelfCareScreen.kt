@@ -53,10 +53,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.AssetCategory
 import com.example.data.model.GameMode
 import com.example.data.model.IslandSizePreset
 import com.example.data.model.SelfCareCategoryId
 import com.example.data.seed.StarterAssets
+import com.example.ui.components.AssetCategoryDropdown
 import com.example.ui.components.CozyCard
 import com.example.ui.components.PixelSpriteImage
 import com.example.ui.theme.SunlitGold
@@ -334,6 +336,17 @@ fun SelfCareScreen(
                 }
             }
         } else {
+            var shopCategoryFilter by remember { mutableStateOf<AssetCategory?>(null) }
+            val shopCategories = remember {
+                StarterAssets.starterShopItems.map { it.category }.distinct()
+            }
+            val shopCounts = remember {
+                StarterAssets.starterShopItems.groupingBy { it.category }.eachCount()
+            }
+            val filteredShopItems = remember(shopCategoryFilter) {
+                if (shopCategoryFilter == null) StarterAssets.starterShopItems
+                else StarterAssets.starterShopItems.filter { it.category == shopCategoryFilter }
+            }
             LazyColumn(
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -399,7 +412,18 @@ fun SelfCareScreen(
                         )
                     }
                 }
-                items(StarterAssets.starterShopItems, key = { it.id }) { item ->
+                item {
+                    AssetCategoryDropdown(
+                        selectedCategory = shopCategoryFilter,
+                        categories = shopCategories,
+                        counts = shopCounts,
+                        onSelect = { shopCategoryFilter = it },
+                        prefix = "Filter:",
+                        buttonTestTag = "shop_category_dropdown",
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                items(filteredShopItems, key = { it.id }) { item ->
                     val isUnlocked = gameMode == GameMode.SANDBOX || item.id in unlocked || item.price == 0
                     CozyCard {
                         Row(

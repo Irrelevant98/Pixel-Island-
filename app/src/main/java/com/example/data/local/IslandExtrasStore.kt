@@ -5,6 +5,7 @@ import com.example.data.model.GardenPlot
 import com.example.data.model.IslandSlotSummary
 import com.example.data.model.SavedPostcard
 import com.example.data.model.WallPoster
+import com.example.security.SecurityGuards
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -42,12 +43,21 @@ data class IslandExtrasState(
         )
     }
 
+    /** Strips any postcard references with unsafe filenames and clamps volume/slot bounds. */
+    fun sanitized(): IslandExtrasState = copy(
+        musicVolume = musicVolume.coerceIn(0f, 1f),
+        activeSlotIndex = activeSlotIndex.coerceIn(1, 3),
+        postcards = postcards.filter { SecurityGuards.isSafePostcardFileName(it.fileName) }
+            .map { it.copy(caption = SecurityGuards.clampText(it.caption, 120)) }
+    )
+
     fun toJsonString(): String = IslandExtrasStore.toJson(this)
 }
 
 /**
  * Lightweight, zero-migration Moshi persistence for extra cozy island features:
  * lamp toggles, expanded rooms, couple anniversaries, daily mini-tasks, music volume, and postcard album.
+ * Uses bounded reads, atomic writes, and strict postcard filename confinement.
  */
 object IslandExtrasStore {
     private const val FILE_NAME = "island_extras.json"
@@ -58,34 +68,40 @@ object IslandExtrasStore {
 
     fun toJson(state: IslandExtrasState): String = adapter.toJson(state)
 
-    fun fromJson(json: String): IslandExtrasState? =
-        runCatching { adapter.fromJson(json)?.normalizedForToday() }.getOrNull()
-
-    fun load(filesDir: File): IslandExtrasState {
-        val file = File(filesDir, FILE_NAME)
-        if (!file.exists()) return IslandExtrasState(dailyTasksDate = todayKey())
+    fun fromJson(json: String): IslandExtrasState? {
+        if (json.length > SecurityGuards.MAX_LOCAL_STORE_BYTES) return null
         return runCatching {
-            adapter.fromJson(file.readText())?.normalizedForToday()
-                ?: IslandExtrasState(dailyTasksDate = todayKey())
-        }.getOrDefault(IslandExtrasState(dailyTasksDate = todayKey()))
+            adapter.fromJson(json)?.sanitized()?.normalizedForToday()
+        }.getOrNull()
     }
 
-    fun save(filesDir: File, state: IslandExtrasState) {
-        runCatching {
-            File(filesDir, FILE_NAME).writeText(adapter.toJson(state))
-        }
+    fun load(filesDir: File): IslandExtrasState {
+        val file = SecurityGuards.resolveConfinedFile(filesDir, FILE_NAME)
+            ?: return IslandExtrasState(dailyTasksDate = todayKey())
+        val text = SecurityGuards.readLocalTextSafely(file, SecurityGuards.MAX_LOCAL_STORE_BYTES)
+            ?: return IslandExtrasState(dailyTasksDate = todayKey())
+        return fromJson(text) ?: IslandExtrasState(dailyTasksDate = todayKey())
+    }
+
+    fun save(filesDir: File, state: IslandExtrasState): Boolean {
+        val file = SecurityGuards.resolveConfinedFile(filesDir, FILE_NAME) ?: return false
+        return SecurityGuards.writeTextAtomic(file, adapter.toJson(state.sanitized()))
     }
 
     fun postcardsDir(filesDir: File): File = File(filesDir, POSTCARD_DIR).apply { mkdirs() }
 
-    fun savePostcardPng(filesDir: File, fileName: String, bytes: ByteArray): Boolean = runCatching {
-        File(postcardsDir(filesDir), fileName).writeBytes(bytes)
-        true
-    }.getOrDefault(false)
-
-    fun deletePostcardPng(filesDir: File, fileName: String) {
-        runCatching { File(postcardsDir(filesDir), fileName).delete() }
+    fun savePostcardPng(filesDir: File, fileName: String, bytes: ByteArray): Boolean {
+        if (bytes.isEmpty() || bytes.size.toLong() > SecurityGuards.MAX_IMAGE_IMPORT_BYTES) return false
+        val target = SecurityGuards.resolvePostcardFile(postcardsDir(filesDir), fileName) ?: return false
+        return SecurityGuards.writeBytesAtomic(target, bytes)
     }
 
-    fun postcardFile(filesDir: File, fileName: String): File = File(postcardsDir(filesDir), fileName)
+    fun deletePostcardPng(filesDir: File, fileName: String): Boolean {
+        val target = SecurityGuards.resolvePostcardFile(postcardsDir(filesDir), fileName) ?: return false
+        return runCatching { if (target.exists()) target.delete() else false }.getOrDefault(false)
+    }
+
+    /** Returns the confined postcard [File] or null if [fileName] is invalid or attempts path traversal. */
+    fun postcardFile(filesDir: File, fileName: String): File? =
+        SecurityGuards.resolvePostcardFile(postcardsDir(filesDir), fileName)
 }

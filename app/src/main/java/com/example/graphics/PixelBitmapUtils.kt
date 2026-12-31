@@ -12,7 +12,9 @@ import com.example.data.model.AnimationFrame
 import com.example.data.model.PixelLayer
 import com.example.data.model.PixelPoint
 import com.example.data.model.PixelRect
+import com.example.security.SecurityGuards
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.ArrayDeque
 import java.util.zip.Deflater
 import java.util.zip.Inflater
@@ -111,33 +113,53 @@ object PixelBitmapUtils {
             bytes[o + 3] = c.toByte()
         }
         val deflater = Deflater(Deflater.BEST_SPEED)
-        deflater.setInput(bytes)
-        deflater.finish()
-        val out = ByteArrayOutputStream(bytes.size / 2 + 16)
-        val buf = ByteArray(1024)
-        while (!deflater.finished()) {
-            val count = deflater.deflate(buf)
-            out.write(buf, 0, count)
-        }
-        deflater.end()
-        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-    }
-
-    fun decodePixels(encoded: String, expectedSize: Int): IntArray {
-        if (encoded.isBlank()) return IntArray(expectedSize)
         return try {
-            val compressed = Base64.decode(encoded, Base64.NO_WRAP)
-            val inflater = Inflater()
-            inflater.setInput(compressed)
-            val out = ByteArrayOutputStream(expectedSize * 4)
+            deflater.setInput(bytes)
+            deflater.finish()
+            val out = ByteArrayOutputStream(bytes.size / 2 + 16)
             val buf = ByteArray(1024)
-            while (!inflater.finished()) {
-                val count = inflater.inflate(buf)
-                if (count == 0 && inflater.needsInput()) break
+            while (!deflater.finished()) {
+                val count = deflater.deflate(buf)
                 out.write(buf, 0, count)
             }
-            inflater.end()
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } finally {
+            deflater.end()
+        }
+    }
+
+    /**
+     * Strictly decodes a compressed Base64 ARGB pixel buffer while guarding against
+     * oversized inputs and decompression bombs. Returns null if invalid or overflowing.
+     */
+    fun decodePixelsStrict(encoded: String, expectedSize: Int): IntArray? {
+        if (expectedSize !in 1..SecurityGuards.MAX_PIXEL_GRID_CELLS) return null
+        if (encoded.isBlank()) return IntArray(expectedSize)
+        if (encoded.length > SecurityGuards.MAX_BASE64_PIXEL_CHARS) return null
+        val maxOutputBytes = expectedSize * 4
+        val compressed = try {
+            Base64.decode(encoded, Base64.NO_WRAP)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        if (compressed.isEmpty() || compressed.size > SecurityGuards.MAX_BASE64_PIXEL_CHARS) return null
+        val inflater = Inflater()
+        return try {
+            inflater.setInput(compressed)
+            val out = ByteArrayOutputStream(minOf(maxOutputBytes, 16 * 1024))
+            val buf = ByteArray(1024)
+            var total = 0
+            while (!inflater.finished()) {
+                val count = inflater.inflate(buf)
+                if (count == 0) {
+                    if (inflater.needsInput() || inflater.needsDictionary()) break
+                }
+                total += count
+                if (total > maxOutputBytes) return null
+                if (count > 0) out.write(buf, 0, count)
+            }
             val bytes = out.toByteArray()
+            if (bytes.isEmpty() || bytes.size % 4 != 0) return null
             val pixels = IntArray(expectedSize)
             val count = minOf(expectedSize, bytes.size / 4)
             for (i in 0 until count) {
@@ -150,8 +172,15 @@ object PixelBitmapUtils {
             }
             pixels
         } catch (_: Exception) {
-            IntArray(expectedSize)
+            null
+        } finally {
+            inflater.end()
         }
+    }
+
+    fun decodePixels(encoded: String, expectedSize: Int): IntArray {
+        val safeSize = expectedSize.coerceIn(1, SecurityGuards.MAX_PIXEL_GRID_CELLS)
+        return decodePixelsStrict(encoded, safeSize) ?: IntArray(safeSize)
     }
 
     fun floodFill(pixels: IntArray, width: Int, height: Int, startX: Int, startY: Int, newColor: Int): IntArray {
@@ -305,14 +334,69 @@ object PixelBitmapUtils {
         return out.toByteArray()
     }
 
+    /**
+     * Safely decodes an imported image into a [targetWidth] x [targetHeight] pixel grid.
+     * Enforces maximum byte size, pre-decode dimension bounds, and power-of-two downsampling.
+     */
     fun importPngToGrid(pngBytes: ByteArray, targetWidth: Int, targetHeight: Int): IntArray? {
-        val decoded = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size) ?: return null
-        val scaled = Bitmap.createScaledBitmap(decoded, targetWidth, targetHeight, false)
-        val pixels = IntArray(targetWidth * targetHeight)
-        scaled.getPixels(pixels, 0, targetWidth, 0, 0, targetWidth, targetHeight)
-        if (scaled !== decoded) scaled.recycle()
-        decoded.recycle()
-        return pixels
+        if (pngBytes.isEmpty() || pngBytes.size.toLong() > SecurityGuards.MAX_IMAGE_IMPORT_BYTES) return null
+        if (!SecurityGuards.hasSupportedImageHeader(pngBytes)) return null
+        if (targetWidth !in 1..SecurityGuards.MAX_PIXEL_GRID_DIM || targetHeight !in 1..SecurityGuards.MAX_PIXEL_GRID_DIM) {
+            return null
+        }
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size, boundsOpts)
+        if (!SecurityGuards.isSafeImageDimensions(boundsOpts.outWidth, boundsOpts.outHeight)) {
+            return null
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = SecurityGuards.computeSafeInSampleSize(
+                boundsOpts.outWidth,
+                boundsOpts.outHeight,
+                maxOf(targetWidth, targetHeight) * 2
+            )
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = try {
+            BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size, decodeOpts)
+        } catch (_: OutOfMemoryError) {
+            null
+        } ?: return null
+        var scaled: Bitmap? = null
+        return try {
+            scaled = Bitmap.createScaledBitmap(decoded, targetWidth, targetHeight, false)
+            val pixels = IntArray(targetWidth * targetHeight)
+            scaled.getPixels(pixels, 0, targetWidth, 0, 0, targetWidth, targetHeight)
+            pixels
+        } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
+            null
+        } finally {
+            if (scaled != null && scaled !== decoded && !scaled.isRecycled) scaled.recycle()
+            if (!decoded.isRecycled) decoded.recycle()
+        }
+    }
+
+    /** Safely decodes a local image file (e.g., saved postcard) enforcing size and dimension limits. */
+    fun decodeFileSafely(file: File?, maxDim: Int = 1280): Bitmap? {
+        if (file == null || !file.exists() || !file.isFile) return null
+        val len = file.length()
+        if (len <= 0L || len > SecurityGuards.MAX_IMAGE_IMPORT_BYTES) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (!SecurityGuards.isSafeImageDimensions(bounds.outWidth, bounds.outHeight)) return null
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = SecurityGuards.computeSafeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
+            null
+        }
     }
 
     fun resizeGrid(source: IntArray, oldW: Int, oldH: Int, newW: Int, newH: Int): IntArray {

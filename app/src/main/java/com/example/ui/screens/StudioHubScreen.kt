@@ -12,20 +12,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -54,8 +56,13 @@ import com.example.audio.ChipTrack
 import com.example.audio.ChipWaveform
 import com.example.data.model.AnimationCategory
 import com.example.data.model.AssetCategory
+import com.example.data.model.PixelAsset
 import com.example.ui.components.AnimatedAssetSprite
+import com.example.ui.components.AssetCategoryDropdown
+import com.example.ui.components.AssetCategoryGroup
+import com.example.ui.components.CollapsibleAssetSection
 import com.example.ui.components.CozyCard
+import com.example.ui.components.CozyDropdownSelector
 import com.example.ui.components.PixelSpriteImage
 import com.example.viewmodel.PixelIslandViewModel
 
@@ -75,6 +82,8 @@ fun StudioHubScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedAssetCat by remember { mutableStateOf<AssetCategory?>(null) }
     var selectedAnimCat by remember { mutableStateOf<AnimationCategory?>(null) }
+    var groupByCategory by remember { mutableStateOf(true) }
+    var expandedGroups by remember { mutableStateOf(setOf(AssetCategoryGroup.BUILDINGS_FURNITURE)) }
     var showNewAssetDialog by remember { mutableStateOf(false) }
     var showNewAnimDialog by remember { mutableStateOf(false) }
 
@@ -209,25 +218,8 @@ fun StudioHubScreen(
         )
 
         if (selectedTab == 0) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FilterChip(
-                    selected = selectedAssetCat == null,
-                    onClick = { selectedAssetCat = null },
-                    label = { Text("All") }
-                )
-                AssetCategory.entries.forEach { cat ->
-                    FilterChip(
-                        selected = selectedAssetCat == cat,
-                        onClick = { selectedAssetCat = if (selectedAssetCat == cat) null else cat },
-                        label = { Text(cat.label) }
-                    )
-                }
+            val assetCounts = remember(assets) {
+                assets.groupingBy { it.category }.eachCount()
             }
             val filteredAssets = remember(assets, searchQuery, selectedAssetCat) {
                 assets.filter { a ->
@@ -236,76 +228,188 @@ fun StudioHubScreen(
                     qOk && cOk
                 }
             }
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(146.dp),
-                contentPadding = PaddingValues(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                items(filteredAssets, key = { it.id }) { asset ->
-                    CozyCard(
-                        onClick = { vm.openPixelAsset(asset.id) },
-                        modifier = Modifier.testTag("studio_asset_${asset.id}")
-                    ) {
-                        PixelSpriteImage(
-                            asset = asset,
-                            contentDescription = asset.name,
-                            showCheckerboard = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(86.dp)
+                AssetCategoryDropdown(
+                    selectedCategory = selectedAssetCat,
+                    counts = assetCounts,
+                    onSelect = { cat ->
+                        selectedAssetCat = cat
+                        if (cat != null) {
+                            expandedGroups = expandedGroups + AssetCategoryGroup.of(cat)
+                        }
+                    },
+                    prefix = "Category:",
+                    buttonTestTag = "studio_asset_category_dropdown",
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = groupByCategory,
+                    onClick = { groupByCategory = !groupByCategory },
+                    label = { Text(if (groupByCategory) "Grouped" else "Grid", maxLines = 1) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (groupByCategory) Icons.Rounded.ViewAgenda else Icons.Rounded.GridView,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(Modifier.height(6.dp))
-                        Text(asset.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    },
+                    modifier = Modifier.testTag("studio_toggle_grouped_btn")
+                )
+            }
+
+            if (groupByCategory && selectedAssetCat == null) {
+                val groupedAssets = remember(filteredAssets) {
+                    AssetCategoryGroup.entries.mapNotNull { group ->
+                        val itemsInGroup = filteredAssets.filter { AssetCategoryGroup.of(it.category) == group }
+                        if (itemsInGroup.isEmpty()) null else group to itemsInGroup
+                    }
+                }
+                val isSearching = searchQuery.isNotBlank()
+                val allExpanded = groupedAssets.isNotEmpty() && groupedAssets.all { (g, _) -> g in expandedGroups }
+
+                if (!isSearching && groupedAssets.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "${groupedAssets.size} groups • ${filteredAssets.size} assets",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(
+                            onClick = {
+                                expandedGroups = if (allExpanded) emptySet() else groupedAssets.map { it.first }.toSet()
+                            },
+                            modifier = Modifier.testTag("studio_expand_collapse_all_btn")
                         ) {
-                            Text(
-                                "${asset.category.label} • ${asset.width}×${asset.height}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = { vm.duplicatePixelAsset(asset) },
-                                modifier = Modifier.testTag("studio_dup_asset_${asset.id}")
+                            Text(if (allExpanded) "Collapse all" else "Expand all")
+                        }
+                    }
+                }
+
+                if (groupedAssets.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text("No matching pixel art found.", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Try another search term or pick a different category.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        lazyItems(groupedAssets, key = { "grp_${it.first.name}" }) { (group, groupItems) ->
+                            val isExpanded = isSearching || group in expandedGroups
+                            CollapsibleAssetSection(
+                                title = group.label,
+                                subtitle = group.subtitle,
+                                count = groupItems.size,
+                                expanded = isExpanded,
+                                onToggle = {
+                                    expandedGroups = if (group in expandedGroups) {
+                                        expandedGroups - group
+                                    } else {
+                                        expandedGroups + group
+                                    }
+                                },
+                                headerTestTag = "studio_group_${group.name}"
                             ) {
-                                Icon(Icons.Rounded.ContentCopy, "Duplicate ${asset.name}", Modifier.size(18.dp))
-                            }
-                            if (!asset.isStarter) {
-                                IconButton(onClick = { vm.deletePixelAsset(asset.id) }) {
-                                    Icon(Icons.Rounded.Delete, "Delete ${asset.name}", Modifier.size(18.dp))
+                                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                    val cols = if (maxWidth >= 540.dp) 3 else 2
+                                    val rows = remember(groupItems, cols) { groupItems.chunked(cols) }
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        rows.forEach { rowItems ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                rowItems.forEach { asset ->
+                                                    StudioAssetCard(
+                                                        asset = asset,
+                                                        onOpen = { vm.openPixelAsset(asset.id) },
+                                                        onDuplicate = { vm.duplicatePixelAsset(asset) },
+                                                        onDelete = if (!asset.isStarter) ({ vm.deletePixelAsset(asset.id) }) else null,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                                repeat(cols - rowItems.size) {
+                                                    Spacer(Modifier.weight(1f))
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(146.dp),
+                    contentPadding = PaddingValues(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(filteredAssets, key = { it.id }) { asset ->
+                        StudioAssetCard(
+                            asset = asset,
+                            onOpen = { vm.openPixelAsset(asset.id) },
+                            onDuplicate = { vm.duplicatePixelAsset(asset) },
+                            onDelete = if (!asset.isStarter) ({ vm.deletePixelAsset(asset.id) }) else null
+                        )
+                    }
+                }
             }
         } else {
+            val animCounts = remember(animations) {
+                animations.groupingBy { it.category }.eachCount()
+            }
+            val animOptions: List<AnimationCategory?> = remember {
+                listOf<AnimationCategory?>(null) + AnimationCategory.entries
+            }
+            val selectedAnimLabel = when (selectedAnimCat) {
+                null -> "All (${animations.size})"
+                else -> "${selectedAnimCat!!.label} (${animCounts[selectedAnimCat] ?: 0})"
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                FilterChip(
-                    selected = selectedAnimCat == null,
-                    onClick = { selectedAnimCat = null },
-                    label = { Text("All") }
+                CozyDropdownSelector(
+                    selectedLabel = selectedAnimLabel,
+                    options = animOptions,
+                    selectedOption = selectedAnimCat,
+                    optionLabel = { it?.label ?: "All Animations" },
+                    onSelect = { selectedAnimCat = it },
+                    prefix = "Category:",
+                    optionCount = { cat -> if (cat == null) animations.size else animCounts[cat] ?: 0 },
+                    buttonTestTag = "studio_anim_category_dropdown",
+                    modifier = Modifier.fillMaxWidth()
                 )
-                AnimationCategory.entries.forEach { cat ->
-                    FilterChip(
-                        selected = selectedAnimCat == cat,
-                        onClick = { selectedAnimCat = if (selectedAnimCat == cat) null else cat },
-                        label = { Text(cat.label) }
-                    )
-                }
             }
             val filteredAnims = remember(animations, searchQuery, selectedAnimCat) {
                 animations.filter { a ->
@@ -408,12 +512,14 @@ fun StudioHubScreen(
                         }
                     }
                     Text("Category", style = MaterialTheme.typography.labelLarge)
-                    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(AssetCategory.entries.size) { idx ->
-                            val c = AssetCategory.entries[idx]
-                            FilterChip(selected = cat == c, onClick = { cat = c }, label = { Text(c.label) })
-                        }
-                    }
+                    AssetCategoryDropdown(
+                        selectedCategory = cat,
+                        onSelect = { if (it != null) cat = it },
+                        includeAll = false,
+                        prefix = null,
+                        buttonTestTag = "new_asset_category_dropdown",
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             },
             confirmButton = {
@@ -446,12 +552,16 @@ fun StudioHubScreen(
                         singleLine = true
                     )
                     Text("Category", style = MaterialTheme.typography.labelLarge)
-                    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(AnimationCategory.entries.size) { idx ->
-                            val c = AnimationCategory.entries[idx]
-                            FilterChip(selected = cat == c, onClick = { cat = c }, label = { Text(c.label) })
-                        }
-                    }
+                    CozyDropdownSelector(
+                        selectedLabel = cat.label,
+                        options = AnimationCategory.entries,
+                        selectedOption = cat,
+                        optionLabel = { it.label },
+                        onSelect = { cat = it },
+                        prefix = null,
+                        buttonTestTag = "new_anim_category_dropdown",
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             },
             confirmButton = {
@@ -464,5 +574,60 @@ fun StudioHubScreen(
                 TextButton(onClick = { showNewAnimDialog = false }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun StudioAssetCard(
+    asset: PixelAsset,
+    onOpen: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    CozyCard(
+        onClick = onOpen,
+        modifier = modifier.testTag("studio_asset_${asset.id}")
+    ) {
+        PixelSpriteImage(
+            asset = asset,
+            contentDescription = asset.name,
+            showCheckerboard = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(82.dp)
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            asset.name,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "${asset.category.label} • ${asset.width}×${asset.height}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = onDuplicate,
+                modifier = Modifier.testTag("studio_dup_asset_${asset.id}")
+            ) {
+                Icon(Icons.Rounded.ContentCopy, "Duplicate ${asset.name}", Modifier.size(18.dp))
+            }
+            if (onDelete != null) {
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Rounded.Delete, "Delete ${asset.name}", Modifier.size(18.dp))
+                }
+            }
+        }
     }
 }

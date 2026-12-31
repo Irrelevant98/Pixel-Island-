@@ -121,8 +121,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import android.graphics.BitmapFactory
 import com.example.data.local.CharacterEntity
+import com.example.security.SecurityGuards
 import com.example.data.local.IslandExtrasStore
 import com.example.data.local.PlacedObjectEntity
 import com.example.data.model.AnimationCategory
@@ -148,6 +148,8 @@ import com.example.graphics.ShareUtils
 import com.example.data.model.VillagerJob
 import com.example.simulation.CozyActivitiesEngine
 import com.example.simulation.LifeSimulationEngine
+import com.example.ui.components.AssetCategoryDropdown
+import com.example.ui.components.AssetThumbnailTile
 import com.example.ui.components.BulletinBoardDialog
 import com.example.ui.components.CookingCraftingDialog
 import com.example.ui.components.CozyCard
@@ -234,6 +236,7 @@ fun IslandScreen(
     var pendingShapePreset by remember { mutableStateOf<IslandShapePreset?>(null) }
     var pendingSizePreset by remember { mutableStateOf<IslandSizePreset?>(null) }
     var selectedAssetId by remember { mutableStateOf("asset_plant_flowers") }
+    var selectedPlaceCategory by remember { mutableStateOf<AssetCategory?>(null) }
     var movingObjectId by remember { mutableStateOf<String?>(null) }
     var tileSizeDp by remember { mutableFloatStateOf(38f) }
 
@@ -1580,33 +1583,74 @@ fun IslandScreen(
                             }
                         }
                         IslandToolMode.PLACE_ASSET -> {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(end = 12.dp)) {
-                                items(placeableAssets, key = { it.id }) { asset ->
-                                    val selected = selectedAssetId == asset.id
+                            val placeCategories = remember {
+                                listOf(
+                                    AssetCategory.BUILDING,
+                                    AssetCategory.FURNITURE,
+                                    AssetCategory.DECORATION,
+                                    AssetCategory.PLANT,
+                                    AssetCategory.PET,
+                                    AssetCategory.VEHICLE,
+                                    AssetCategory.ENVIRONMENT
+                                )
+                            }
+                            val placeCounts = remember(placeableAssets) {
+                                placeableAssets.groupingBy { it.category }.eachCount()
+                            }
+                            val filteredPlaceables = remember(placeableAssets, selectedPlaceCategory) {
+                                if (selectedPlaceCategory == null) placeableAssets
+                                else placeableAssets.filter { it.category == selectedPlaceCategory }
+                            }
+                            val activeAsset = remember(placeableAssets, selectedAssetId) {
+                                placeableAssets.firstOrNull { it.id == selectedAssetId }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AssetCategoryDropdown(
+                                    selectedCategory = selectedPlaceCategory,
+                                    categories = placeCategories,
+                                    counts = placeCounts,
+                                    onSelect = { selectedPlaceCategory = it },
+                                    prefix = "Category:",
+                                    buttonTestTag = "island_place_category_dropdown",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (activeAsset != null) {
                                     Surface(
-                                        onClick = { selectedAssetId = asset.id },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                        border = BorderStroke(
-                                            if (selected) 2.dp else 1.dp,
-                                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                                        )
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
                                     ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .width(74.dp)
-                                                .padding(6.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            PixelSpriteImage(asset, asset.name, Modifier.size(34.dp))
+                                            PixelSpriteImage(activeAsset, activeAsset.name, Modifier.size(24.dp))
                                             Text(
-                                                asset.name,
+                                                activeAsset.name,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                overflow = TextOverflow.Ellipsis,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
                                             )
                                         }
                                     }
+                                }
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(end = 12.dp)) {
+                                items(filteredPlaceables, key = { it.id }) { asset ->
+                                    AssetThumbnailTile(
+                                        asset = asset,
+                                        selected = selectedAssetId == asset.id,
+                                        onClick = { selectedAssetId = asset.id },
+                                        thumbnailSizeDp = 34,
+                                        widthDp = 74,
+                                        modifier = Modifier.testTag("island_place_asset_${asset.id}")
+                                    )
                                 }
                             }
                         }
@@ -2055,8 +2099,8 @@ fun IslandScreen(
                     ) {
                         islandExtras.postcards.forEach { card ->
                             val file = IslandExtrasStore.postcardFile(context.filesDir, card.fileName)
-                            val bmp = remember(card.id) {
-                                if (file.exists()) runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() else null
+                            val bmp = remember(card.id, card.fileName) {
+                                PixelBitmapUtils.decodeFileSafely(file, maxDim = 960)
                             }
                             CozyCard {
                                 if (bmp != null) {
@@ -2075,14 +2119,23 @@ fun IslandScreen(
                                 )
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                     TextButton(onClick = {
-                                        if (file.exists()) {
-                                            ShareUtils.shareBytes(
-                                                context = context,
-                                                fileName = card.fileName,
-                                                mimeType = "image/png",
-                                                bytes = file.readBytes(),
-                                                title = "Share Island Postcard"
-                                            )
+                                        if (file != null && file.isFile) {
+                                            val bytes = runCatching {
+                                                file.inputStream().use {
+                                                    SecurityGuards.readBytesWithLimit(it, SecurityGuards.MAX_IMAGE_IMPORT_BYTES)
+                                                }
+                                            }.getOrNull()
+                                            if (bytes != null) {
+                                                ShareUtils.shareBytes(
+                                                    context = context,
+                                                    fileName = card.fileName,
+                                                    mimeType = "image/png",
+                                                    bytes = bytes,
+                                                    title = "Share Island Postcard"
+                                                )
+                                            } else {
+                                                vm.emitToast("Could not share postcard image.")
+                                            }
                                         }
                                     }) { Text("Share") }
                                     TextButton(onClick = { vm.deletePostcard(card.id) }) { Text("Delete") }

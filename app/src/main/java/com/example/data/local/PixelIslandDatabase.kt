@@ -87,7 +87,6 @@ abstract class PixelIslandDatabase : RoomDatabase() {
                     "pixel_island_local.db"
                 )
                     .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
-                    .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }
             }

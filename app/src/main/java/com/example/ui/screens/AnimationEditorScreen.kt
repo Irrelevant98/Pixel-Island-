@@ -92,6 +92,7 @@ import com.example.graphics.PixelUndoRedoStack
 import com.example.graphics.ShareUtils
 import com.example.ui.components.CheckerboardBackground
 import com.example.ui.components.CozyCard
+import com.example.ui.components.CozyDropdownSelector
 import com.example.ui.components.PixelSpriteImage
 import com.example.ui.components.PixelSwatch
 import com.example.ui.components.RawPixelFrameImage
@@ -161,9 +162,6 @@ fun AnimationEditorScreen(
     var onionSkin by remember { mutableStateOf(true) }
     var activeColor by remember { mutableIntStateOf(0xFF2B2118.toInt()) }
     var tool by remember { mutableStateOf(EditorTool.PENCIL) }
-
-    var showCatMenu by remember { mutableStateOf(false) }
-    var showTargetMenu by remember { mutableStateOf(false) }
 
     val width = initialProject.width
     val height = initialProject.height
@@ -333,21 +331,20 @@ fun AnimationEditorScreen(
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-                Box {
-                    OutlinedButton(onClick = { showCatMenu = true }) { Text(category.label) }
-                    DropdownMenu(expanded = showCatMenu, onDismissRequest = { showCatMenu = false }) {
-                        AnimationCategory.entries.forEach { cat ->
-                            DropdownMenuItem(
-                                text = { Text(cat.label) },
-                                onClick = {
-                                    category = cat
-                                    isDirty = true
-                                    showCatMenu = false
-                                }
-                            )
+                CozyDropdownSelector(
+                    selectedLabel = category.label,
+                    options = AnimationCategory.entries,
+                    selectedOption = category,
+                    optionLabel = { it.label },
+                    onSelect = { cat ->
+                        if (category != cat) {
+                            category = cat
+                            isDirty = true
                         }
-                    }
-                }
+                    },
+                    prefix = null,
+                    buttonTestTag = "anim_editor_category_dropdown"
+                )
             }
 
             // Preview + Active Frame Editor
@@ -710,29 +707,26 @@ fun AnimationEditorScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box {
-                    val assignedName = characters.firstOrNull { it.id == assignedTargetId }?.name ?: "Unassigned"
-                    OutlinedButton(onClick = { showTargetMenu = true }) {
-                        Text("$slotHint: $assignedName")
-                    }
-                    DropdownMenu(expanded = showTargetMenu, onDismissRequest = { showTargetMenu = false }) {
-                        DropdownMenuItem(text = { Text("Unassigned") }, onClick = {
-                            assignedTargetId = null
-                            isDirty = true
-                            showTargetMenu = false
-                        })
-                        characters.forEach { ch ->
-                            DropdownMenuItem(
-                                text = { Text("${ch.name} ($slotHint)") },
-                                onClick = {
-                                    assignedTargetId = ch.id
-                                    isDirty = true
-                                    showTargetMenu = false
-                                }
-                            )
+                val assignedName = characters.firstOrNull { it.id == assignedTargetId }?.name ?: "Unassigned"
+                val targetOptions: List<String?> = listOf<String?>(null) + characters.map { it.id }
+                CozyDropdownSelector(
+                    selectedLabel = assignedName,
+                    options = targetOptions,
+                    selectedOption = assignedTargetId,
+                    optionLabel = { id ->
+                        if (id == null) "Unassigned"
+                        else {
+                            val chName = characters.firstOrNull { it.id == id }?.name ?: "Islander"
+                            "$chName ($slotHint)"
                         }
-                    }
-                }
+                    },
+                    onSelect = { id ->
+                        assignedTargetId = id
+                        isDirty = true
+                    },
+                    prefix = "$slotHint:",
+                    buttonTestTag = "anim_assign_target_dropdown"
+                )
                 Button(
                     onClick = {
                         gifExportLauncher.launch("${name.lowercase().replace(" ", "_")}.gif")
