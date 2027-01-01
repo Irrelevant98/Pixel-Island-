@@ -57,6 +57,13 @@ import com.example.data.model.FishCatchResult
 import com.example.data.model.FishSpecies
 import com.example.data.model.GardenPlot
 import com.example.data.model.PantryLabels
+import com.example.data.local.PixelMatchStore
+import com.example.data.model.MatchDifficulty
+import com.example.data.model.PixelMatchChallenge
+import com.example.data.model.PixelMatchCollectionState
+import com.example.data.model.PixelMatchReward
+import com.example.data.model.PixelMatchRewardCatalog
+import com.example.data.model.PixelMatchScore
 import com.example.data.model.VillagerJob
 import com.example.data.model.WallPoster
 import com.example.data.repository.PixelIslandRepository
@@ -64,6 +71,7 @@ import com.example.data.seed.StarterAssets
 import com.example.graphics.PixelBitmapUtils
 import com.example.simulation.CozyActivitiesEngine
 import com.example.simulation.LifeSimulationEngine
+import com.example.simulation.PixelMatchEngine
 import com.example.simulation.TerraformEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -161,6 +169,9 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _islandExtras = MutableStateFlow(IslandExtrasState())
     val islandExtras: StateFlow<IslandExtrasState> = _islandExtras.asStateFlow()
+
+    private val _pixelMatchState = MutableStateFlow(PixelMatchCollectionState())
+    val pixelMatchState: StateFlow<PixelMatchCollectionState> = _pixelMatchState.asStateFlow()
 
     private val _petPositions = MutableStateFlow<Map<String, PetWanderState>>(emptyMap())
     val petPositions: StateFlow<Map<String, PetWanderState>> = _petPositions.asStateFlow()
@@ -339,6 +350,7 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
             val loadedExtras = IslandExtrasStore.load(application.filesDir)
             val summaries = IslandSlotStore.listSummaries(application.filesDir)
             _islandExtras.value = loadedExtras.copy(islandSlotsMeta = summaries)
+            _pixelMatchState.value = PixelMatchStore.load(application.filesDir)
             sound.musicVolume = loadedExtras.musicVolume
             repo.ensureSeeded()
             _isReady.value = true
@@ -2200,4 +2212,234 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun getUnlockedShopItems(): List<ShopItem> = StarterAssets.starterShopItems
+
+    // --- Pixel Matching Mini-Game & Free Draw Studio ---
+    private fun persistPixelMatchState(updated: PixelMatchCollectionState) {
+        _pixelMatchState.value = updated
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            PixelMatchStore.save(getApplication<Application>().filesDir, updated)
+        }
+    }
+
+    fun getPixelMatchOriginalFile(fileName: String?): java.io.File? =
+        PixelMatchStore.originalImageFile(getApplication<Application>().filesDir, fileName)
+
+    fun saveCustomPixelMatchChallenge(
+        name: String,
+        folder: String,
+        width: Int,
+        height: Int,
+        pixels: IntArray,
+        paletteArgb: List<Int>,
+        originalPngBytes: ByteArray? = null
+    ): PixelMatchChallenge {
+        val id = "pm_cust_${UUID.randomUUID().toString().take(8)}"
+        val safeW = width.coerceIn(8, 32)
+        val safeH = height.coerceIn(8, 32)
+        var origFileName: String? = null
+        if (originalPngBytes != null && originalPngBytes.isNotEmpty()) {
+            val candidate = "orig_${id}.png"
+            if (PixelMatchStore.saveOriginalImage(getApplication<Application>().filesDir, candidate, originalPngBytes)) {
+                origFileName = candidate
+            }
+        }
+        val cleanName = com.example.security.SecurityGuards.clampText(name, 60)
+            .ifBlank { "Custom ${safeW}×${safeH}" }
+        val cleanFolder = com.example.security.SecurityGuards.clampText(folder, 32)
+            .ifBlank { "Favorites" }
+        val diff = PixelMatchEngine.classifyDifficulty(safeW, safeH, pixels)
+        val challenge = PixelMatchChallenge(
+            id = id,
+            name = cleanName,
+            folder = cleanFolder,
+            width = safeW,
+            height = safeH,
+            difficulty = diff.name,
+            encodedPixels = PixelBitmapUtils.encodePixels(pixels),
+            paletteArgb = paletteArgb.ifEmpty { PixelMatchEngine.extractPalette(pixels, 16) },
+            isBuiltIn = false,
+            hasOriginalImage = origFileName != null,
+            originalFileName = origFileName,
+            createdAt = System.currentTimeMillis()
+        )
+        val cur = _pixelMatchState.value
+        val nextFolders = if (cleanFolder in cur.folders) cur.folders else (cur.folders + cleanFolder).take(24)
+        persistPixelMatchState(
+            cur.copy(
+                customChallenges = listOf(challenge) + cur.customChallenges,
+                folders = nextFolders
+            )
+        )
+        sound.playPlace()
+        emitToast("Saved '$cleanName' to My Collection!")
+        return challenge
+    }
+
+    fun renamePixelMatchChallenge(challengeId: String, newName: String) {
+        val clean = com.example.security.SecurityGuards.clampText(newName, 60).ifBlank { return }
+        val cur = _pixelMatchState.value
+        val next = cur.customChallenges.map { if (it.id == challengeId) it.copy(name = clean) else it }
+        persistPixelMatchState(cur.copy(customChallenges = next))
+        sound.playPop()
+        emitToast("Renamed to '$clean'.")
+    }
+
+    fun movePixelMatchChallengeToFolder(challengeId: String, folder: String) {
+        val cleanFolder = com.example.security.SecurityGuards.clampText(folder, 32).ifBlank { "Favorites" }
+        val cur = _pixelMatchState.value
+        val nextList = cur.customChallenges.map { if (it.id == challengeId) it.copy(folder = cleanFolder) else it }
+        val nextFolders = if (cleanFolder in cur.folders) cur.folders else (cur.folders + cleanFolder).take(24)
+        persistPixelMatchState(cur.copy(customChallenges = nextList, folders = nextFolders))
+        sound.playPop()
+        emitToast("Moved to '$cleanFolder'.")
+    }
+
+    fun addPixelMatchFolder(folderName: String) {
+        val clean = com.example.security.SecurityGuards.clampText(folderName, 32).ifBlank { return }
+        val cur = _pixelMatchState.value
+        if (clean in cur.folders) return
+        persistPixelMatchState(cur.copy(folders = (cur.folders + clean).take(24)))
+        sound.playPop()
+        emitToast("Added folder '$clean'!")
+    }
+
+    fun deletePixelMatchChallenge(challengeId: String) {
+        val cur = _pixelMatchState.value
+        val target = cur.customChallenges.firstOrNull { it.id == challengeId } ?: return
+        if (target.hasOriginalImage && target.originalFileName != null) {
+            PixelMatchStore.deleteOriginalImage(getApplication<Application>().filesDir, target.originalFileName)
+        }
+        persistPixelMatchState(
+            cur.copy(
+                customChallenges = cur.customChallenges.filterNot { it.id == challengeId },
+                bestScoresByChallengeId = cur.bestScoresByChallengeId - challengeId,
+                bestStarsByChallengeId = cur.bestStarsByChallengeId - challengeId,
+                playCountsByChallengeId = cur.playCountsByChallengeId - challengeId
+            )
+        )
+        sound.playPop()
+        emitToast("Deleted '${target.name}'.")
+    }
+
+    /**
+     * Records a completed challenge run, awards Shells using Pixel Island's existing
+     * currency, and automatically unlocks newly earned inventory items, palettes,
+     * and collectibles without introducing any separate currency system.
+     */
+    fun recordPixelMatchResult(
+        challenge: PixelMatchChallenge,
+        score: PixelMatchScore
+    ): Pair<Int, List<PixelMatchReward>> {
+        val cur = _pixelMatchState.value
+        val prevBest = cur.bestScoresByChallengeId[challenge.id] ?: 0
+        val prevStars = cur.bestStarsByChallengeId[challenge.id] ?: 0
+        val isFirstCompletion = prevBest < 50 && score.overall >= 50
+        val isNewBest = score.overall > prevBest
+
+        val nextScores = cur.bestScoresByChallengeId.toMutableMap().apply {
+            this[challenge.id] = maxOf(prevBest, score.overall)
+        }
+        val nextStars = cur.bestStarsByChallengeId.toMutableMap().apply {
+            this[challenge.id] = maxOf(prevStars, score.stars)
+        }
+        val nextPlays = cur.playCountsByChallengeId.toMutableMap().apply {
+            this[challenge.id] = (this[challenge.id] ?: 0) + 1
+        }
+
+        val completedCount = nextScores.values.count { it >= 50 }
+        val completedDiffs = mutableSetOf<MatchDifficulty>()
+        val allKnown = PixelMatchEngine.builtInChallenges + cur.customChallenges
+        nextScores.forEach { (id, sc) ->
+            if (sc >= 50) {
+                allKnown.firstOrNull { it.id == id }?.let { completedDiffs.add(it.difficultyEnum()) }
+            }
+        }
+        if (score.overall >= 50) completedDiffs.add(challenge.difficultyEnum())
+
+        val newlyUnlocked = PixelMatchRewardCatalog.all.filter { reward ->
+            reward.id !in cur.claimedRewardIds &&
+                completedCount >= reward.requiredCompleted &&
+                (reward.requiredDifficulty == null || completedDiffs.any { it.sortOrder >= reward.requiredDifficulty.sortOrder })
+        }
+
+        val shellEarned = when {
+            isFirstCompletion -> challenge.difficultyEnum().shellBonus
+            isNewBest && score.overall >= 50 -> 10
+            score.overall >= 35 -> 5
+            else -> 0
+        } + newlyUnlocked.sumOf { it.shellReward }
+
+        val nextClaimed = cur.claimedRewardIds + newlyUnlocked.map { it.id }
+        val nextCollectibles = cur.unlockedCollectibles + newlyUnlocked.mapNotNull { it.collectibleBadge }
+        val updatedCustom = cur.customChallenges.map { c ->
+            if (c.id == challenge.id) {
+                c.copy(
+                    bestScore = maxOf(c.bestScore, score.overall),
+                    bestStars = maxOf(c.bestStars, score.stars),
+                    playsCount = c.playsCount + 1
+                )
+            } else c
+        }
+
+        persistPixelMatchState(
+            cur.copy(
+                customChallenges = updatedCustom,
+                bestScoresByChallengeId = nextScores,
+                bestStarsByChallengeId = nextStars,
+                playCountsByChallengeId = nextPlays,
+                claimedRewardIds = nextClaimed,
+                unlockedCollectibles = nextCollectibles
+            )
+        )
+
+        viewModelScope.launch {
+            if (shellEarned > 0) repo.addShells(shellEarned)
+            for (reward in newlyUnlocked) {
+                reward.shopItemId?.let { repo.unlockShopItem(it, cost = 0) }
+                if (!reward.paletteName.isNullOrBlank() && reward.paletteColors.isNotEmpty()) {
+                    repo.addNamedPalette(reward.paletteName, reward.paletteColors)
+                }
+            }
+            if (score.overall >= 50) markDailyTaskComplete("create_studio")
+            if (newlyUnlocked.isNotEmpty()) {
+                sound.playHeart()
+                emitToast("Unlocked ${newlyUnlocked.joinToString { it.title }}! +$shellEarned Shells")
+            } else if (shellEarned > 0) {
+                sound.playCoin()
+                emitToast("Great art! +$shellEarned Shells")
+            } else {
+                sound.playPop()
+            }
+        }
+        return shellEarned to newlyUnlocked
+    }
+
+    fun saveFreeDrawToStudio(
+        name: String,
+        category: AssetCategory,
+        width: Int,
+        height: Int,
+        pixels: IntArray
+    ) {
+        val safeW = width.coerceIn(8, 64)
+        val safeH = height.coerceIn(8, 64)
+        val cleanName = com.example.security.SecurityGuards.clampText(name, 60)
+            .ifBlank { "Pixel Art ${safeW}×${safeH}" }
+        val asset = PixelAsset(
+            id = "asset_pm_${UUID.randomUUID().toString().take(8)}",
+            name = cleanName,
+            category = category,
+            width = safeW,
+            height = safeH,
+            layers = listOf(PixelLayer("l1", "Layer 1", true, pixels.copyOf())),
+            isStarter = false,
+            updatedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            repo.saveAsset(asset)
+            markDailyTaskComplete("create_studio")
+            sound.playPlace()
+            emitToast("Saved '$cleanName' to Studio Art library!")
+        }
+    }
 }

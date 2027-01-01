@@ -12,6 +12,7 @@
     <include domain="file" path="chiptune_tracks.json" />
     <include domain="file" path="island_slots/" />
     <include domain="file" path="postcards/" />
+    <include domain="file" path="pixel_match/" />
 
     <!-- Because explicit <include> rules are used, cache/ and no_backup/ are already excluded -->
     <exclude domain="file" path="island_extras.json.tmp" />
