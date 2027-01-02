@@ -723,6 +723,11 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun placeWorldObject(asset: PixelAsset, tileX: Int, tileY: Int, label: String = "") {
+        if (!com.example.data.model.canPlaceEaselOnIsland(asset.id)) {
+            sound.playSoftError()
+            emitToast("The Pixel Easel belongs inside your Art Studio!")
+            return
+        }
         viewModelScope.launch {
             val isBuilding = asset.category == AssetCategory.BUILDING
             val span = if (isBuilding) 2 else 1
@@ -818,6 +823,20 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun placeInteriorFurniture(buildingId: String, asset: PixelAsset, roomX: Int, roomY: Int) {
+        if (com.example.data.model.isEaselItem(asset.id)) {
+            val baseId = com.example.data.model.baseBuildingIdFromStorageKey(buildingId)
+            val targetBuilding = placedObjects.value.firstOrNull { it.id == baseId }
+            val isSandbox = settings.value.gameMode == GameMode.SANDBOX.name
+            val isEaselUnlocked = com.example.data.model.PIXEL_EASEL_SHOP_ID in unlockedItems.value
+            if (!com.example.data.model.canPlaceEaselInBuilding(targetBuilding?.assetId, isEaselUnlocked, isSandbox)) {
+                sound.playSoftError()
+                emitToast(
+                    if (!isSandbox && !isEaselUnlocked) "Buy the Pixel Easel in the Shop or Art Studio first!"
+                    else "The Pixel Easel can only be placed inside your Art Studio!"
+                )
+                return
+            }
+        }
         viewModelScope.launch {
             repo.placeInteriorItem(
                 HouseInteriorItemEntity(
@@ -1793,6 +1812,15 @@ class PixelIslandViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun buyShopItem(item: ShopItem) {
+        if (item.id == com.example.data.model.PIXEL_EASEL_SHOP_ID) {
+            val isSandbox = settings.value.gameMode == GameMode.SANDBOX.name
+            val isStudioUnlocked = com.example.data.model.ART_STUDIO_SHOP_ID in unlockedItems.value
+            if (!com.example.data.model.canPurchaseEasel(isStudioUnlocked, isSandbox)) {
+                sound.playSoftError()
+                emitToast("Buy and place the Art Studio building (120 Shells) first!")
+                return
+            }
+        }
         viewModelScope.launch {
             val ok = repo.unlockShopItem(item.id, item.price)
             if (ok) {

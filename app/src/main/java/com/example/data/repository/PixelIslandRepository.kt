@@ -70,7 +70,10 @@ class PixelIslandRepository(private val db: PixelIslandDatabase) {
                 db.settingsDao().upsertPalette(missingPalettes)
             }
             val existingAssetIds = db.assetDao().getAllOnce().map { it.id }.toSet()
-            val newOverlayIds = setOf("asset_hair_bob", "asset_hair_sprout", "asset_cloth_scarf", "asset_cloth_apron")
+            val newOverlayIds = setOf(
+                "asset_hair_bob", "asset_hair_sprout", "asset_cloth_scarf", "asset_cloth_apron",
+                "asset_furn_easel"
+            )
             val missingOverlays = StarterAssets.starterAssets.filter { it.id in newOverlayIds && it.id !in existingAssetIds }
             if (missingOverlays.isNotEmpty()) {
                 db.assetDao().upsertAll(missingOverlays.map { it.toEntity() })

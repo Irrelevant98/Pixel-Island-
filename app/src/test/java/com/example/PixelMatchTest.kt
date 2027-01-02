@@ -188,4 +188,115 @@ class PixelMatchTest {
         assertTrue(PixelMatchRewardCatalog.all.any { it.paletteName != null && it.paletteColors.isNotEmpty() })
         assertTrue(PixelMatchRewardCatalog.all.any { it.collectibleBadge != null })
     }
+
+    @Test
+    fun `art studio and easel progression enforces unlock purchase placement and interaction`() {
+        val studioAsset = StarterAssets.starterAssets.firstOrNull { it.id == com.example.data.model.ART_STUDIO_BUILDING_ASSET_ID }
+        assertNotNull("Missing asset_bld_studio", studioAsset)
+        val studioShop = StarterAssets.starterShopItems.firstOrNull { it.id == com.example.data.model.ART_STUDIO_SHOP_ID }
+        assertNotNull("Missing shop_studio", studioShop)
+        assertEquals(120, studioShop!!.price)
+        assertFalse("Art Studio should start locked", com.example.data.model.ART_STUDIO_SHOP_ID in StarterAssets.starterUnlockedIds)
+
+        val easelAsset = StarterAssets.starterAssets.firstOrNull { it.id == com.example.data.model.PIXEL_EASEL_ASSET_ID }
+        assertNotNull("Missing asset_furn_easel", easelAsset)
+        val easelShop = StarterAssets.starterShopItems.firstOrNull { it.id == com.example.data.model.PIXEL_EASEL_SHOP_ID }
+        assertNotNull("Missing shop_easel", easelShop)
+        assertEquals(com.example.data.model.PIXEL_EASEL_ASSET_ID, easelShop!!.assetId)
+        assertEquals(45, easelShop.price)
+        assertFalse("Easel should start locked and not auto-unlocked with Art Studio", com.example.data.model.PIXEL_EASEL_SHOP_ID in StarterAssets.starterUnlockedIds)
+
+        // Purchase guard: requires Art Studio outside Sandbox
+        assertFalse(com.example.data.model.canPurchaseEasel(isArtStudioUnlocked = false, isSandbox = false))
+        assertTrue(com.example.data.model.canPurchaseEasel(isArtStudioUnlocked = true, isSandbox = false))
+        assertTrue(com.example.data.model.canPurchaseEasel(isArtStudioUnlocked = false, isSandbox = true))
+
+        // Outdoor island placement guard: easel is strictly Art Studio furniture
+        assertFalse(com.example.data.model.canPlaceEaselOnIsland(com.example.data.model.PIXEL_EASEL_ASSET_ID))
+        assertTrue(com.example.data.model.canPlaceEaselOnIsland("asset_furn_bed"))
+
+        // Interior placement guard: only inside Art Studio when unlocked
+        assertFalse(com.example.data.model.canPlaceEaselInBuilding("asset_bld_cottage", isEaselUnlocked = true, isSandbox = false))
+        assertFalse(com.example.data.model.canPlaceEaselInBuilding("asset_bld_cafe", isEaselUnlocked = true, isSandbox = true))
+        assertFalse(com.example.data.model.canPlaceEaselInBuilding(com.example.data.model.ART_STUDIO_BUILDING_ASSET_ID, isEaselUnlocked = false, isSandbox = false))
+        assertTrue(com.example.data.model.canPlaceEaselInBuilding(com.example.data.model.ART_STUDIO_BUILDING_ASSET_ID, isEaselUnlocked = true, isSandbox = false))
+        assertTrue(com.example.data.model.canPlaceEaselInBuilding(com.example.data.model.ART_STUDIO_BUILDING_ASSET_ID, isEaselUnlocked = false, isSandbox = true))
+
+        // Multi-floor key resolution
+        assertEquals("obj_studio", com.example.data.model.baseBuildingIdFromStorageKey("obj_studio"))
+        assertEquals("obj_studio", com.example.data.model.baseBuildingIdFromStorageKey("obj_studio::SECOND_2F"))
+
+        // Interaction guard: requires Art Studio + Easel unlocked + placed easel inside Art Studio
+        assertFalse(com.example.data.model.canOpenPixelMatchFromEasel("asset_bld_cottage", com.example.data.model.PIXEL_EASEL_ASSET_ID, true, true, false))
+        assertFalse(com.example.data.model.canOpenPixelMatchFromEasel(com.example.data.model.ART_STUDIO_BUILDING_ASSET_ID, "asset_furn_table", true, true, false))
+        assertFalse(com.example.data.model.canOpenPixelMatchFromEasel(com.example.data.model.ART_STUDIO_BUILDING_ASSET_ID, com.example.data.model.PIXEL_EASEL_ASSET_ID, false, true, false))
+        assertFalse(com.example.data.model.canOpenPixelMatchFromEasel(com.example.data.model.ART_STUDIO_BUILDING_ASSET_ID, com.example.data.model.PIXEL_EASEL_ASSET_ID, true, false, false))
+        assertTrue(com.example.data.model.canOpenPixelMatchFromEasel(com.example.data.model.ART_STUDIO_BUILDING_ASSET_ID, com.example.data.model.PIXEL_EASEL_ASSET_ID, true, true, false))
+        assertTrue(com.example.data.model.canOpenPixelMatchFromEasel(com.example.data.model.ART_STUDIO_BUILDING_ASSET_ID, com.example.data.model.PIXEL_EASEL_ASSET_ID, false, false, true))
+    }
+
+    @Test
+    fun `repository keeps easel locked after buying art studio and persists placement inside studio`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.local.PixelIslandDatabase::class.java
+        ).allowMainThreadQueries().build()
+        try {
+            val repo = com.example.data.repository.PixelIslandRepository(db)
+            repo.ensureSeeded()
+            repo.addShells(200)
+
+            // 1. Unlock Art Studio (120 Shells) -> easel must remain locked!
+            assertTrue(repo.unlockShopItem(com.example.data.model.ART_STUDIO_SHOP_ID, 120))
+            val unlockedAfterStudio = db.inventoryDao().getUnlockedOnce().map { it.itemId }.toSet()
+            assertTrue(com.example.data.model.ART_STUDIO_SHOP_ID in unlockedAfterStudio)
+            assertFalse(com.example.data.model.PIXEL_EASEL_SHOP_ID in unlockedAfterStudio)
+
+            // 2. Place Art Studio on island
+            val studioObj = com.example.data.local.PlacedObjectEntity(
+                id = "obj_studio_test",
+                assetId = com.example.data.model.ART_STUDIO_BUILDING_ASSET_ID,
+                name = "Art Studio",
+                category = com.example.data.model.AssetCategory.BUILDING.name,
+                tileX = 4,
+                tileY = 4,
+                spanX = 2,
+                spanY = 2,
+                isBuilding = true,
+                customLabel = "Art Studio"
+            )
+            repo.placeObject(studioObj)
+
+            // 3. Purchase Easel (45 Shells)
+            assertTrue(repo.unlockShopItem(com.example.data.model.PIXEL_EASEL_SHOP_ID, 45))
+            val unlockedAfterEasel = db.inventoryDao().getUnlockedOnce().map { it.itemId }.toSet()
+            assertTrue(com.example.data.model.PIXEL_EASEL_SHOP_ID in unlockedAfterEasel)
+
+            // 4. Place Easel inside Art Studio
+            val easelItem = com.example.data.local.HouseInteriorItemEntity(
+                id = "int_easel_test",
+                buildingId = studioObj.id,
+                assetId = com.example.data.model.PIXEL_EASEL_ASSET_ID,
+                name = "Pixel Easel",
+                roomX = 3,
+                roomY = 2
+            )
+            repo.placeInteriorItem(easelItem)
+
+            val savedItems = db.worldDao().getInteriorsOnce()
+            assertEquals(1, savedItems.count { it.buildingId == studioObj.id && it.assetId == com.example.data.model.PIXEL_EASEL_ASSET_ID })
+            assertTrue(
+                com.example.data.model.canOpenPixelMatchFromEasel(
+                    buildingAssetId = studioObj.assetId,
+                    itemAssetId = easelItem.assetId,
+                    isArtStudioUnlocked = com.example.data.model.ART_STUDIO_SHOP_ID in unlockedAfterEasel,
+                    isEaselUnlocked = com.example.data.model.PIXEL_EASEL_SHOP_ID in unlockedAfterEasel,
+                    isSandbox = false
+                )
+            )
+        } finally {
+            db.close()
+        }
+    }
 }

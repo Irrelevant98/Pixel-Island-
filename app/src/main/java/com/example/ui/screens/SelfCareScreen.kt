@@ -425,6 +425,10 @@ fun SelfCareScreen(
                 }
                 items(filteredShopItems, key = { it.id }) { item ->
                     val isUnlocked = gameMode == GameMode.SANDBOX || item.id in unlocked || item.price == 0
+                    val isEasel = item.id == com.example.data.model.PIXEL_EASEL_SHOP_ID
+                    val needsStudio = isEasel &&
+                        gameMode != GameMode.SANDBOX &&
+                        com.example.data.model.ART_STUDIO_SHOP_ID !in unlocked
                     CozyCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -435,15 +439,27 @@ fun SelfCareScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.name, style = MaterialTheme.typography.titleSmall)
                                 Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(item.category.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Text(
+                                    if (isEasel) "Art Studio • ${item.category.label}" else item.category.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                             }
-                            if (isUnlocked) {
-                                Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                                    Text("Unlocked", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                            when {
+                                isUnlocked -> {
+                                    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                                        Text("Unlocked", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                                    }
                                 }
-                            } else {
-                                Button(onClick = { vm.buyShopItem(item) }) {
-                                    Text("${item.price} Shells")
+                                needsStudio -> {
+                                    TextButton(onClick = { vm.buyShopItem(item) }) {
+                                        Text("Need Studio")
+                                    }
+                                }
+                                else -> {
+                                    Button(onClick = { vm.buyShopItem(item) }) {
+                                        Text("${item.price} Shells")
+                                    }
                                 }
                             }
                         }

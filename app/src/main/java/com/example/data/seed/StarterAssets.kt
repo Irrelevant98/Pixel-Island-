@@ -495,6 +495,27 @@ object StarterAssets {
             ), furnMap
         )
         list += singleLayerAsset(
+            "asset_furn_easel", "Pixel Easel", AssetCategory.FURNITURE,
+            listOf(
+                ".......ww.......",
+                "......wWWw......",
+                "...KKKKKKKKKK...",
+                "...KCCCCCCCCK...",
+                "...KCBBCCLLCK...",
+                "...KCBCCRRGCK...",
+                "...KCCCCYYCCK...",
+                "...KCGGGGGGCK...",
+                "...KCCCCCCCCK...",
+                "..wwWWWWWWWWww..",
+                "...w..wWWw..w...",
+                "...w...ww...w...",
+                "..w...w..w...w..",
+                "..w...w..w...w..",
+                "..d...d..d...d..",
+                "................"
+            ), furnMap
+        )
+        list += singleLayerAsset(
             "asset_dec_fern", "Potted Fern", AssetCategory.DECORATION,
             listOf(
                 "................",
@@ -718,6 +739,7 @@ object StarterAssets {
         ShopItem("shop_cat", "asset_pet_cat", "Mochi Cat", AssetCategory.PET, 80, "A sleepy calico companion"),
         ShopItem("shop_pup", "asset_pet_pup", "Sunny Pup", AssetCategory.PET, 90, "A cheerful golden pup"),
         ShopItem("shop_studio", "asset_bld_studio", "Art Studio", AssetCategory.BUILDING, 120, "A cute shed for creative projects"),
+        ShopItem("shop_easel", "asset_furn_easel", "Pixel Easel", AssetCategory.FURNITURE, 45, "Place inside your Art Studio to play Pixel Match"),
         ShopItem("shop_sunhat", "asset_acc_sunhat", "Straw Sunhat", AssetCategory.ACCESSORY, 30, "Breezy island accessory")
     )
 

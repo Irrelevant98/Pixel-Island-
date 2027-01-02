@@ -318,6 +318,46 @@ fun isTableItem(name: String, assetId: String): Boolean =
 fun isLampItem(name: String, assetId: String): Boolean =
     LAMP_WORD_REGEX.containsMatchIn(name) || LAMP_WORD_REGEX.containsMatchIn(assetId.replace('_', ' '))
 
+const val ART_STUDIO_BUILDING_ASSET_ID = "asset_bld_studio"
+const val ART_STUDIO_SHOP_ID = "shop_studio"
+const val PIXEL_EASEL_ASSET_ID = "asset_furn_easel"
+const val PIXEL_EASEL_SHOP_ID = "shop_easel"
+
+fun isArtStudioBuilding(assetId: String): Boolean =
+    assetId == ART_STUDIO_BUILDING_ASSET_ID
+
+fun isEaselItem(assetId: String): Boolean =
+    assetId == PIXEL_EASEL_ASSET_ID
+
+/** Extracts the base building object ID from either a 1F ID or multi-floor key (`id::FLOOR`). */
+fun baseBuildingIdFromStorageKey(storageKey: String): String =
+    storageKey.substringBefore("::")
+
+fun canPurchaseEasel(isArtStudioUnlocked: Boolean, isSandbox: Boolean): Boolean =
+    isSandbox || isArtStudioUnlocked
+
+fun canPlaceEaselOnIsland(assetId: String): Boolean =
+    !isEaselItem(assetId)
+
+fun canPlaceEaselInBuilding(
+    buildingAssetId: String?,
+    isEaselUnlocked: Boolean,
+    isSandbox: Boolean
+): Boolean = buildingAssetId != null &&
+    isArtStudioBuilding(buildingAssetId) &&
+    (isSandbox || isEaselUnlocked)
+
+fun canOpenPixelMatchFromEasel(
+    buildingAssetId: String?,
+    itemAssetId: String,
+    isArtStudioUnlocked: Boolean,
+    isEaselUnlocked: Boolean,
+    isSandbox: Boolean
+): Boolean = (isSandbox || (isArtStudioUnlocked && isEaselUnlocked)) &&
+    buildingAssetId != null &&
+    isArtStudioBuilding(buildingAssetId) &&
+    isEaselItem(itemAssetId)
+
 data class PetWanderState(
     val objectId: String,
     val x: Float,

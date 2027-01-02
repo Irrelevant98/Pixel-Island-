@@ -73,15 +73,23 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.CharacterEntity
 import com.example.data.local.IslandExtrasStore
+import com.example.data.model.ART_STUDIO_SHOP_ID
 import com.example.data.model.AssetCategory
 import com.example.data.model.BuildingFloor
 import com.example.data.model.BuildingFloorsState
 import com.example.data.model.FloorPlanBrush
 import com.example.data.model.FloorPlanPreset
+import com.example.data.model.GameMode
+import com.example.data.model.PIXEL_EASEL_ASSET_ID
+import com.example.data.model.PIXEL_EASEL_SHOP_ID
 import com.example.data.model.RoomStylePresets
+import com.example.data.model.canOpenPixelMatchFromEasel
+import com.example.data.model.isArtStudioBuilding
 import com.example.data.model.isBedItem
+import com.example.data.model.isEaselItem
 import com.example.data.model.isSeatItem
 import com.example.data.model.isTableItem
+import com.example.data.seed.StarterAssets
 import com.example.ui.components.AssetCategoryDropdown
 import com.example.ui.components.AssetThumbnailTile
 import com.example.ui.components.CollapsibleAssetSection
@@ -111,6 +119,7 @@ fun HouseInteriorScreen(
     val charPositions by vm.charPositions.collectAsStateWithLifecycle()
     val sleepingMap by vm.sleepingMap.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val unlockedItems by vm.unlockedItems.collectAsStateWithLifecycle()
     val islandExtras by vm.islandExtras.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var editingPosterSlot by remember { mutableStateOf<Int?>(null) }
@@ -121,6 +130,11 @@ fun HouseInteriorScreen(
     }
 
     val building = objects.firstOrNull { it.id == buildingId }
+    val isArtStudio = isArtStudioBuilding(building?.assetId.orEmpty())
+    val isSandbox = settings.gameMode == GameMode.SANDBOX.name
+    val isArtStudioUnlocked = isSandbox || ART_STUDIO_SHOP_ID in unlockedItems
+    val isEaselUnlocked = isSandbox || PIXEL_EASEL_SHOP_ID in unlockedItems
+    val easelShopItem = remember { StarterAssets.starterShopItems.first { it.id == PIXEL_EASEL_SHOP_ID } }
     val floorsState = islandExtras.buildingFloors[buildingId] ?: BuildingFloorsState()
     val enabledFloors = remember(floorsState) { floorsState.orderedFloors() }
     val missingFloors = remember(enabledFloors) { BuildingFloor.entries.filter { it !in enabledFloors } }
@@ -133,23 +147,31 @@ fun HouseInteriorScreen(
     val floorConfig = floorsState.configFor(activeFloor)
 
     val roomItems = remember(interiors, activeFloorKey) { interiors.filter { it.buildingId == activeFloorKey } }
+    val placedEasels = remember(roomItems) { roomItems.filter { isEaselItem(it.assetId) } }
     val assetMap = remember(assets) { assets.associateBy { it.id } }
     val isNight = remember(settings.lightingMode) { vm.isNightTime(settings) }
     val isExpanded = floorConfig.isExpanded ||
         (activeFloor == BuildingFloor.MAIN_1F && buildingId in islandExtras.expandedRoomBuildingIds)
 
-    val furnitureAssets = remember(assets) {
-        assets.filter {
-            it.category in listOf(
+    val furnitureAssets = remember(assets, isArtStudio, isEaselUnlocked) {
+        assets.filter { asset ->
+            asset.category in listOf(
                 AssetCategory.FURNITURE,
                 AssetCategory.DECORATION,
                 AssetCategory.PLANT,
                 AssetCategory.PET
-            )
+            ) && (
+                !isEaselItem(asset.id) || (isArtStudio && isEaselUnlocked)
+                )
         }
     }
 
     var selectedAssetId by remember { mutableStateOf(furnitureAssets.firstOrNull()?.id ?: "asset_furn_bed") }
+    LaunchedEffect(furnitureAssets) {
+        if (furnitureAssets.none { it.id == selectedAssetId }) {
+            selectedAssetId = furnitureAssets.firstOrNull()?.id ?: "asset_furn_bed"
+        }
+    }
     var selectedFurnitureCat by remember { mutableStateOf<AssetCategory?>(null) }
     var furnitureSectionExpanded by remember { mutableStateOf(true) }
     var styleSectionExpanded by remember { mutableStateOf(false) }
@@ -162,10 +184,21 @@ fun HouseInteriorScreen(
     var movingItemId by remember { mutableStateOf<String?>(null) }
     var selectedBedId by remember { mutableStateOf<String?>(null) }
     var selectedFurnitureId by remember { mutableStateOf<String?>(null) }
+    var selectedEaselId by remember(activeFloorKey) { mutableStateOf<String?>(null) }
+    var showPixelMatch by remember(buildingId) { mutableStateOf(false) }
     var styleTab by remember { mutableIntStateOf(0) } // 0 = Wallpaper, 1 = Floor
     val a11yPrefs = LocalAccessibilityPrefs.current
     val reducedMotion = a11yPrefs.reducedMotion
     val highContrast = a11yPrefs.highContrast
+
+    if (showPixelMatch && isArtStudio && isArtStudioUnlocked && isEaselUnlocked && placedEasels.isNotEmpty()) {
+        PixelMatchScreen(
+            vm = vm,
+            onBack = { showPixelMatch = false },
+            modifier = modifier
+        )
+        return
+    }
 
     val roomCols = if (isExpanded) 10 else 8
     val roomRows = if (isExpanded) 7 else 6
@@ -345,6 +378,9 @@ fun HouseInteriorScreen(
                     )
                     Text(
                         when {
+                            isArtStudio && placedEasels.isNotEmpty() -> "Tap your Pixel Easel to play Pixel Match • Tap a tile to decorate"
+                            isArtStudio && isEaselUnlocked -> "Place your Pixel Easel on a floor tile to unlock Pixel Match"
+                            isArtStudio -> "Get the Pixel Easel below to unlock Pixel Match inside"
                             sleepingResidentsCount > 0 -> "$sleepingResidentsCount sleeping peacefully • Tap a bed to tuck in or wake"
                             visitors.isNotEmpty() -> "${visitors.size} visiting inside • Tap to chat or decorate"
                             isNight -> "Nighttime • Tap a bed to tuck someone in"
@@ -472,6 +508,66 @@ fun HouseInteriorScreen(
                     }
                 }
             }
+            // Art Studio Easel Progression Guide (Buy Easel -> Place Inside -> Play Pixel Match)
+            if (isArtStudio && (!isEaselUnlocked || placedEasels.isEmpty())) {
+                CozyCard(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                    modifier = Modifier.testTag("art_studio_easel_guide_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        PixelSpriteImage(
+                            asset = assetMap[PIXEL_EASEL_ASSET_ID]
+                                ?: StarterAssets.starterAssets.firstOrNull { it.id == PIXEL_EASEL_ASSET_ID },
+                            contentDescription = "Pixel Easel",
+                            showCheckerboard = true,
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                if (!isEaselUnlocked) "Add a Pixel Easel" else "Place Your Pixel Easel",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                if (!isEaselUnlocked) {
+                                    "Buy the easel (${easelShopItem.price} Shells) and place it inside to play Pixel Match!"
+                                } else {
+                                    "Select Pixel Easel and tap any empty floor tile to set it up."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        if (!isEaselUnlocked) {
+                            Button(
+                                onClick = { vm.buyShopItem(easelShopItem) },
+                                modifier = Modifier.testTag("art_studio_buy_easel_btn")
+                            ) {
+                                Text("${easelShopItem.price} 🐚")
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    eraseMode = false
+                                    floorPlanMode = false
+                                    selectedFurnitureCat = null
+                                    furnitureSectionExpanded = true
+                                    selectedAssetId = PIXEL_EASEL_ASSET_ID
+                                },
+                                modifier = Modifier.testTag("art_studio_select_easel_btn")
+                            ) {
+                                Text("Select")
+                            }
+                        }
+                    }
+                }
+            }
+
             // Cozy Interior Room Grid with custom wallpaper, floor pattern & walking residents
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -560,6 +656,7 @@ fun HouseInteriorScreen(
                                         val isDoorCell = c == roomCols / 2 && r == roomRows - 1
                                         val itemHere = if (!isCutout && !isWallCell) roomItems.firstOrNull { it.roomX == c && it.roomY == r } else null
                                         val isBedHere = itemHere != null && isBedItem(itemHere.name, itemHere.assetId)
+                                        val isEaselHere = isArtStudio && itemHere != null && isEaselItem(itemHere.assetId)
                                         val isInteractiveSeatOrTable = itemHere != null && (isSeatItem(itemHere.name, itemHere.assetId) || isTableItem(itemHere.name, itemHere.assetId))
                                         val bedOccupant = if (itemHere != null && isBedHere) bedOccupants[itemHere.id] else null
                                         val occupiedCharIds = bedOccupants.values.map { it.id }.toSet()
@@ -570,6 +667,7 @@ fun HouseInteriorScreen(
                                         val isSelectedForMove = itemHere != null && itemHere.id == movingItemId
                                         val isSelectedBed = itemHere != null && itemHere.id == selectedBedId
                                         val isSelectedFurn = itemHere != null && itemHere.id == selectedFurnitureId
+                                        val isSelectedEasel = itemHere != null && itemHere.id == selectedEaselId
                                         val cellBg = when {
                                             isCutout -> if (floorPlanMode) Color.Black.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                                             isWallCell -> IslandPalette.InteriorWallTrim.copy(alpha = 0.88f)
@@ -583,7 +681,7 @@ fun HouseInteriorScreen(
                                                 .background(cellBg)
                                                 .border(
                                                     width = when {
-                                                        isSelectedForMove || isSelectedBed || isSelectedFurn -> 2.5.dp
+                                                        isSelectedForMove || isSelectedBed || isSelectedFurn || isSelectedEasel -> 2.5.dp
                                                         isWallCell -> 1.5.dp
                                                         isCutout && floorPlanMode -> 1.dp
                                                         isCutout -> 0.dp
@@ -591,7 +689,7 @@ fun HouseInteriorScreen(
                                                     },
                                                     color = when {
                                                         isSelectedForMove -> SunlitGold
-                                                        isSelectedBed || isSelectedFurn -> MaterialTheme.colorScheme.primary
+                                                        isSelectedBed || isSelectedFurn || isSelectedEasel -> MaterialTheme.colorScheme.primary
                                                         isWallCell -> Color.Black.copy(alpha = 0.35f)
                                                         isCutout && floorPlanMode -> MaterialTheme.colorScheme.outline
                                                         isCutout -> Color.Transparent
@@ -613,6 +711,7 @@ fun HouseInteriorScreen(
                                                             if (itemHere != null) {
                                                                 if (selectedBedId == itemHere.id) selectedBedId = null
                                                                 if (selectedFurnitureId == itemHere.id) selectedFurnitureId = null
+                                                                if (selectedEaselId == itemHere.id) selectedEaselId = null
                                                                 vm.removeInteriorFurniture(itemHere.id)
                                                             }
                                                         }
@@ -626,12 +725,19 @@ fun HouseInteriorScreen(
                                                                 movingItemId = itemHere.id
                                                             }
                                                         }
+                                                        isEaselHere && itemHere != null -> {
+                                                            selectedBedId = null
+                                                            selectedFurnitureId = null
+                                                            selectedEaselId = if (selectedEaselId == itemHere.id) null else itemHere.id
+                                                        }
                                                         isBedHere && itemHere != null -> {
                                                             selectedFurnitureId = null
+                                                            selectedEaselId = null
                                                             selectedBedId = if (selectedBedId == itemHere.id) null else itemHere.id
                                                         }
                                                         isInteractiveSeatOrTable && itemHere != null -> {
                                                             selectedBedId = null
+                                                            selectedEaselId = null
                                                             selectedFurnitureId = if (selectedFurnitureId == itemHere.id) null else itemHere.id
                                                         }
                                                         residentHere != null -> {
@@ -645,12 +751,14 @@ fun HouseInteriorScreen(
                                                         itemHere != null -> {
                                                             selectedBedId = null
                                                             selectedFurnitureId = null
+                                                            selectedEaselId = null
                                                             movingItemId = itemHere.id
                                                             vm.emitToast("Tap an empty floor tile to move '${itemHere.name}'!")
                                                         }
                                                         else -> {
                                                             selectedBedId = null
                                                             selectedFurnitureId = null
+                                                            selectedEaselId = null
                                                             assetMap[selectedAssetId]?.let {
                                                                 vm.placeInteriorFurniture(activeFloorKey, it, c, r)
                                                             }
@@ -786,6 +894,78 @@ fun HouseInteriorScreen(
                                     .matchParentSize()
                                     .background(Color(0xFF182447).copy(alpha = 0.24f))
                             )
+                        }
+                    }
+                }
+            }
+
+            // Functional Pixel Easel Action Card (Art Studio only)
+            val selectedEasel = if (isArtStudio) {
+                placedEasels.firstOrNull { it.id == selectedEaselId }
+            } else null
+            if (selectedEasel != null && movingItemId == null) {
+                CozyCard(containerColor = MaterialTheme.colorScheme.primaryContainer) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            PixelSpriteImage(
+                                asset = assetMap[selectedEasel.assetId],
+                                contentDescription = selectedEasel.name,
+                                showCheckerboard = true,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(selectedEasel.name, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Pixel Match challenges, photo uploads, folders & Free Draw.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                if (canOpenPixelMatchFromEasel(
+                                        buildingAssetId = building?.assetId,
+                                        itemAssetId = selectedEasel.assetId,
+                                        isArtStudioUnlocked = isArtStudioUnlocked,
+                                        isEaselUnlocked = isEaselUnlocked,
+                                        isSandbox = isSandbox
+                                    )
+                                ) {
+                                    showPixelMatch = true
+                                } else {
+                                    vm.emitToast("Unlock the Art Studio and Pixel Easel first!")
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("interior_easel_play_btn")
+                        ) {
+                            Icon(Icons.Rounded.Palette, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Play Pixel Match")
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = {
+                                movingItemId = selectedEasel.id
+                                selectedEaselId = null
+                                vm.emitToast("Tap an empty floor tile to move '${selectedEasel.name}'!")
+                            }) { Text("Move") }
+                            TextButton(onClick = {
+                                vm.removeInteriorFurniture(selectedEasel.id)
+                                selectedEaselId = null
+                            }) { Text("Remove") }
+                            TextButton(onClick = { selectedEaselId = null }) { Text("Close") }
                         }
                     }
                 }

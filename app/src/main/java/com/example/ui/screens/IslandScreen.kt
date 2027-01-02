@@ -287,21 +287,22 @@ fun IslandScreen(
     val placeableAssets = remember(assets, unlocked, gameMode) {
         val shopByAsset = vm.getUnlockedShopItems().associateBy { it.assetId }
         assets.filter { asset ->
-            asset.category in listOf(
-                AssetCategory.BUILDING,
-                AssetCategory.PLANT,
-                AssetCategory.FURNITURE,
-                AssetCategory.DECORATION,
-                AssetCategory.PET,
-                AssetCategory.VEHICLE,
-                AssetCategory.ENVIRONMENT
-            ) && (
-                !asset.isStarter ||
-                    gameMode == GameMode.SANDBOX ||
-                    shopByAsset[asset.id] == null ||
-                    shopByAsset[asset.id]?.id in unlocked ||
-                    shopByAsset[asset.id]?.price == 0
-                )
+            com.example.data.model.canPlaceEaselOnIsland(asset.id) &&
+                asset.category in listOf(
+                    AssetCategory.BUILDING,
+                    AssetCategory.PLANT,
+                    AssetCategory.FURNITURE,
+                    AssetCategory.DECORATION,
+                    AssetCategory.PET,
+                    AssetCategory.VEHICLE,
+                    AssetCategory.ENVIRONMENT
+                ) && (
+                    !asset.isStarter ||
+                        gameMode == GameMode.SANDBOX ||
+                        shopByAsset[asset.id] == null ||
+                        shopByAsset[asset.id]?.id in unlocked ||
+                        shopByAsset[asset.id]?.price == 0
+                    )
         }
     }
 

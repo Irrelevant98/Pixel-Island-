@@ -23,7 +23,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
@@ -78,7 +77,7 @@ fun StudioHubScreen(
     val activeAssetId by vm.activePixelAssetId.collectAsStateWithLifecycle()
     val activeAnimId by vm.activeAnimationId.collectAsStateWithLifecycle()
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Pixel Art, 1 = Animations, 2 = 8-Bit Music, 3 = Pixel Match
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Pixel Art, 1 = Animations, 2 = 8-Bit Music
     var editingChipTrack by remember { mutableStateOf<ChipTrack?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedAssetCat by remember { mutableStateOf<AssetCategory?>(null) }
@@ -142,39 +141,33 @@ fun StudioHubScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Pixel Island Studio", style = MaterialTheme.typography.headlineSmall)
                         Text(
-                            if (selectedTab == 3) {
-                                "Match pixel art, upload photos & free draw."
-                            } else {
-                                "Draw sprites, animate & make 8-bit sounds — offline."
-                            },
+                            "Draw sprites, animate & make 8-bit sounds — offline.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (selectedTab != 3) {
-                        Spacer(Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                when (selectedTab) {
-                                    0 -> showNewAssetDialog = true
-                                    1 -> showNewAnimDialog = true
-                                    else -> editingChipTrack = ChipTrack(
-                                        name = "Cozy Loop",
-                                        waveform = ChipWaveform.SQUARE,
-                                        bpm = 124,
-                                        stepCount = 16,
-                                        isSfx = false
-                                    )
-                                }
-                            },
-                            modifier = Modifier.testTag("studio_new_btn")
-                        ) {
-                            Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("New")
-                        }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            when (selectedTab) {
+                                0 -> showNewAssetDialog = true
+                                1 -> showNewAnimDialog = true
+                                else -> editingChipTrack = ChipTrack(
+                                    name = "Cozy Loop",
+                                    waveform = ChipWaveform.SQUARE,
+                                    bpm = 124,
+                                    stepCount = 16,
+                                    isSfx = false
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("studio_new_btn")
+                    ) {
+                        Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("New")
                     }
                 }
                 PrimaryTabRow(selectedTabIndex = selectedTab) {
@@ -197,13 +190,6 @@ fun StudioHubScreen(
                         icon = { Icon(Icons.Rounded.MusicNote, null, Modifier.size(18.dp)) },
                         modifier = Modifier.testTag("studio_tab_music")
                     )
-                    Tab(
-                        selected = selectedTab == 3,
-                        onClick = { selectedTab = 3 },
-                        text = { Text("Match", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        icon = { Icon(Icons.Rounded.GridOn, null, Modifier.size(18.dp)) },
-                        modifier = Modifier.testTag("studio_tab_match")
-                    )
                 }
             }
         }
@@ -213,14 +199,6 @@ fun StudioHubScreen(
                 vm = vm,
                 editingTrack = null,
                 onEditTrack = { editingChipTrack = it },
-                modifier = Modifier.weight(1f)
-            )
-            return@Column
-        }
-
-        if (selectedTab == 3) {
-            PixelMatchScreen(
-                vm = vm,
                 modifier = Modifier.weight(1f)
             )
             return@Column
